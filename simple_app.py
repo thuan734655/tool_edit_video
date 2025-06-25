@@ -13,6 +13,7 @@ import uuid
 from werkzeug.utils import secure_filename
 import shutil
 import asyncio
+import re
 
 app = Flask(__name__)
 CORS(app)
@@ -87,9 +88,7 @@ def extract_audio_simple(video_path, audio_path):
         return False
 
 def clean_text_for_tts(text):
-    """Clean text for TTS - remove timestamps, numbers, and formatting"""
-    import re
-    
+    """Clean text for TTS - LESS AGGRESSIVE to preserve more content"""
     original_text = text
     
     # Remove SRT formatting tags like <i>, <b>, etc.
@@ -98,31 +97,25 @@ def clean_text_for_tts(text):
     # Remove HTML entities
     text = text.replace('&nbsp;', ' ').replace('&amp;', '&').replace('&lt;', '<').replace('&gt;', '>')
     
-    # Remove timestamp patterns like [00:12] or (12:34)
-    text = re.sub(r'\[[0-9:,.\s]*\]', '', text)
-    text = re.sub(r'\([0-9:,.\s]*\)', '', text)
+    # Remove timestamp patterns like [00:12] or (12:34) - but keep other brackets
+    text = re.sub(r'\[\d{2}:\d{2}[:\d,]*\]', '', text)
+    text = re.sub(r'\(\d{2}:\d{2}[:\d,]*\)', '', text)
     
-    # Remove timeline format patterns (e.g., "00:01:30,000")
-    text = re.sub(r'\d{2}:\d{2}:\d{2}[,.]\d{3}', '', text)
+    # Remove SRT timeline format patterns specifically (e.g., "00:01:30,000")
+    text = re.sub(r'\b\d{2}:\d{2}:\d{2}[,.]\d{3}\b', '', text)
     
     # Remove "-->", arrows and timeline separators
     text = re.sub(r'-->', '', text)
     text = re.sub(r'→', '', text)
     
-    # AGGRESSIVE: Remove ANY standalone numbers (1, 2, 3, etc.) - especially SRT index
-    text = re.sub(r'\b\d+\b', '', text)  # Remove isolated numbers
-    
-    # Remove standalone numbers at the beginning and end
-    text = re.sub(r'^\s*\d+\s*', '', text)
-    text = re.sub(r'\s*\d+\s*$', '', text)
-    
-    # Remove any remaining number-only lines
+    # MUCH LESS AGGRESSIVE: Only remove SRT index numbers at the very beginning of lines
+    # Remove only standalone numbers that are clearly SRT indices (single digit/number on its own line)
     lines = text.split('\n')
     cleaned_lines = []
     for line in lines:
         line = line.strip()
-        # Skip lines that are only numbers or empty
-        if line and not re.match(r'^\s*\d+\s*$', line):
+        # Only skip if the line is EXACTLY a number (likely SRT index)
+        if line and not re.match(r'^\d+$', line):
             cleaned_lines.append(line)
     text = ' '.join(cleaned_lines)
     
@@ -132,31 +125,76 @@ def clean_text_for_tts(text):
     # Remove extra newlines
     text = text.replace('\n', ' ').replace('\r', '')
     
-    # Final cleanup - remove any remaining isolated numbers
-    text = re.sub(r'^\d+\s+', '', text)  # Number at start
-    text = re.sub(r'\s+\d+$', '', text)  # Number at end
-    text = re.sub(r'\s+\d+\s+', ' ', text)  # Number in middle
+    # Only remove isolated numbers at the very start if they look like SRT indices
+    text = re.sub(r'^[1-9]\d*\s+', '', text)  # Remove only clear index numbers at start
     
-    # Debug log for cleaning
-    if original_text != text.strip():
-        print(f"🧹 Text cleaned: '{original_text[:30]}...' → '{text.strip()[:30]}...'")
+    # Final cleanup
+    text = text.strip()
     
-    return text.strip()
+    # Much more lenient debug logging
+    if original_text != text and len(original_text) - len(text) > 5:
+        print(f"🧹 Text cleaned (significant change): '{original_text[:30]}...' → '{text[:30]}...'")
+    
+    return text
 
 def parse_srt_content(srt_content):
-    """Parse SRT content into segments"""
-    segments = []
-    lines = srt_content.strip().split('\n\n')
+    """Parse SRT content into segments - FIXED for different line endings"""
+    print(f"🔍 DEBUG: parse_srt_content called")
+    print(f"📄 Content length: {len(srt_content)} chars")
+    print(f"📄 Content preview: {repr(srt_content[:200])}")
     
-    for block in lines:
+    # NORMALIZE line endings first - handle Windows (\r\n), Unix (\n), and Mac (\r)
+    normalized_content = srt_content.replace('\r\n', '\n').replace('\r', '\n')
+    print(f"🔧 Normalized line endings: {len(normalized_content)} chars")
+    
+    segments = []
+    
+    # Split by double newlines with multiple approaches for robustness
+    blocks = []
+    
+    # Try multiple splitting patterns
+    if '\n\n' in normalized_content:
+        blocks = normalized_content.strip().split('\n\n')
+        separator_used = '\\n\\n'
+    elif '\n \n' in normalized_content:  # Sometimes there's a space
+        blocks = normalized_content.strip().split('\n \n')
+        separator_used = '\\n \\n'
+    else:
+        # Fallback: split by single newline and group manually
+        lines = normalized_content.strip().split('\n')
+        current_block = []
+        blocks = []
+        
+        for line in lines:
+            if line.strip() == '':
+                if current_block:
+                    blocks.append('\n'.join(current_block))
+                    current_block = []
+            else:
+                current_block.append(line)
+        
+        if current_block:
+            blocks.append('\n'.join(current_block))
+        separator_used = 'manual grouping'
+    
+    print(f"📝 Split into {len(blocks)} blocks using {separator_used}")
+    
+    for block_index, block in enumerate(blocks):
+        print(f"\n🔍 Block {block_index + 1}:")
+        print(f"📄 Raw block: {repr(block)}")
+        
         if not block.strip():
+            print("⚠️ Empty block, skipping")
             continue
             
         lines_in_block = block.strip().split('\n')
+        print(f"📝 Lines in block: {len(lines_in_block)} - {[repr(line) for line in lines_in_block]}")
+        
         if len(lines_in_block) >= 3:
             try:
                 # Parse index
                 index = int(lines_in_block[0])
+                print(f"🔢 Parsed index: {index}")
                 
                 # Parse timestamps
                 timestamp_line = lines_in_block[1]
@@ -173,40 +211,52 @@ def parse_srt_content(srt_content):
                 
                 start_time = srt_time_to_seconds(start_str)
                 end_time = srt_time_to_seconds(end_str)
+                print(f"⏰ Parsed timing: {start_time:.3f}s - {end_time:.3f}s")
                 
                 # Parse text and clean it for TTS
                 raw_text = '\n'.join(lines_in_block[2:])
+                print(f"📝 Raw text: {repr(raw_text)}")
+                
                 cleaned_text = clean_text_for_tts(raw_text)
+                print(f"🧹 Cleaned text: {repr(cleaned_text)}")
                 
                 # EXTRA VALIDATION: Ensure cleaned text is meaningful
-                import re
                 if cleaned_text:
-                    # Remove any remaining standalone numbers
-                    cleaned_text = re.sub(r'^\s*\d+\s*', '', cleaned_text)
-                    cleaned_text = re.sub(r'\s*\d+\s*$', '', cleaned_text)
+                    # Only remove clear SRT index numbers at the beginning
+                    cleaned_text = re.sub(r'^\d+\s*', '', cleaned_text)
                     cleaned_text = cleaned_text.strip()
+                    print(f"🔧 Final cleaned text: {repr(cleaned_text)}")
                 
-                # Only add segment if there's actual meaningful text content
-                if cleaned_text and len(cleaned_text.strip()) >= 3 and not re.match(r'^\s*\d+\s*$', cleaned_text):
-                    segments.append({
-                        'index': index,
-                        'start': start_time,
-                        'end': end_time,
-                        'text': cleaned_text,
-                        'original_text': raw_text.strip()  # Keep original for subtitle display
-                    })
-                    print(f"📝 Segment {index}: '{cleaned_text[:50]}...' (cleaned for TTS)")
-                else:
-                    print(f"⚠️ Skipping segment {index} - empty or invalid text: '{cleaned_text}'")
+                # Validate text before TTS
+                if not cleaned_text or len(cleaned_text.strip()) < 1:  # More lenient - just need 1 char
+                    print(f"⚠️ Skipping segment {index} - text too short or empty after cleaning")
+                    continue
                 
+                # Less strict validation - allow most text content
+                if re.match(r'^\s*\d*\s*$', cleaned_text):  # Only skip if purely numbers/whitespace
+                    print(f"⚠️ Skipping segment {index} - contains only numbers: '{cleaned_text}'")
+                    continue
+                
+                segments.append({
+                    'index': index,
+                    'start': start_time,
+                    'end': end_time,
+                    'text': cleaned_text,
+                    'original_text': raw_text.strip()  # Keep original for subtitle display
+                })
+                print(f"✅ Added segment {index}: '{cleaned_text[:50]}...' (cleaned for TTS)")
             except (ValueError, IndexError) as e:
-                print(f"Error parsing SRT block: {e}")
+                print(f"❌ Error parsing SRT block {block_index + 1}: {e}")
+                print(f"   Block content: {repr(block)}")
                 continue
+        else:
+            print(f"⚠️ Block {block_index + 1} insufficient lines: {len(lines_in_block)}")
     
+    print(f"\n📊 parse_srt_content result: {len(segments)} segments")
     return segments
 
 def create_tts_audio_simple(text, output_path, language='vi', voice_type='female', speech_rate=1.0):
-    """Create TTS audio using Edge TTS - optimized for speed"""
+    """Create TTS audio using Edge TTS - optimized for speed with precise duration control"""
     try:
         import edge_tts
         import asyncio
@@ -296,8 +346,30 @@ def create_tts_audio_simple(text, output_path, language='vi', voice_type='female
             if not success:
                 raise Exception(f"TTS generation failed: {error_msg or 'Unknown error'}")
         
-        # Verify file was created
+        # Verify file was created and normalize audio
         if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+            # Normalize the generated audio to standard format
+            try:
+                normalized_path = output_path.replace('.wav', '_normalized.wav')
+                normalize_cmd = [
+                    'ffmpeg', '-i', output_path,
+                    '-ar', '22050',  # Standard sample rate
+                    '-ac', '1',      # Mono
+                    '-acodec', 'pcm_s16le',  # Standard codec
+                    '-af', 'volume=0.8',  # Slightly lower volume to prevent clipping
+                    normalized_path, '-y', '-loglevel', 'quiet'
+                ]
+                
+                result = subprocess.run(normalize_cmd, check=True, capture_output=True, timeout=10)
+                
+                # Replace original with normalized version
+                if os.path.exists(normalized_path):
+                    os.replace(normalized_path, output_path)
+                    print(f"🔧 Audio normalized: 22050Hz, mono, 16-bit")
+                
+            except Exception as norm_error:
+                print(f"⚠️ Audio normalization failed: {norm_error} (continuing with original)")
+            
             return True
         else:
             raise Exception("TTS file not created or empty")
@@ -306,27 +378,29 @@ def create_tts_audio_simple(text, output_path, language='vi', voice_type='female
         error_msg = f"TTS creation error: {e}"
         print(f"❌ {error_msg}")
         
-        # Fallback to silent audio (very fast)
+        # Fallback to silent audio (very fast) with precise duration
         try:
             duration = max(0.5, len(text) * 0.08)  # Minimum 0.5s, faster calculation
             cmd = [
-                'ffmpeg', '-f', 'lavfi', '-i', f'anullsrc=duration={duration}',
-                '-ar', '22050', '-ac', '1', output_path, '-y', '-loglevel', 'quiet'
+                'ffmpeg', '-f', 'lavfi', '-i', f'anullsrc=duration={duration}:sample_rate=22050:channel_layout=mono',
+                '-ar', '22050', '-ac', '1', '-acodec', 'pcm_s16le',
+                output_path, '-y', '-loglevel', 'quiet'
             ]
             result = subprocess.run(cmd, check=True, capture_output=True, timeout=10)
-            print(f"⚠️ Using silent audio fallback for: '{text[:30]}...'")
+            print(f"⚠️ Using silent audio fallback: {duration:.2f}s for '{text[:30]}...'")
             return True
         except Exception as fallback_error:
             print(f"❌ Fallback audio creation failed: {fallback_error}")
             return False
 
 def create_tts_from_srt_timeline(task_id, segments, language, voice_type, processing_status, speech_rate=1.0):
-    """Create complete TTS audio following SRT timeline - SIMPLIFIED for stability"""
+    """Create complete TTS audio following SRT timeline - SIMPLIFIED for stability with precise timing"""
     try:
         print(f"🚀 Creating TTS timeline with {len(segments)} segments (sequential mode for stability)")
         
         # Calculate total duration from last segment
         total_duration = max(segment['end'] for segment in segments) if segments else 60
+        print(f"📊 Timeline total duration: {total_duration:.2f}s")
         
         # Create segments sequentially (stable approach)
         segment_files = []
@@ -336,6 +410,11 @@ def create_tts_from_srt_timeline(task_id, segments, language, voice_type, proces
                 progress = 20 + (i * 60 / len(segments))
                 processing_status[task_id]['voice_progress'] = progress
                 
+                # Calculate segment timing
+                segment_start = segment['start']
+                segment_end = segment['end']
+                segment_duration = segment_end - segment_start
+                
                 temp_audio_path = os.path.join(
                     app.config['OUTPUT_FOLDER'], 
                     f"{task_id}_temp_segment_{segment['index']}.wav"
@@ -344,25 +423,25 @@ def create_tts_from_srt_timeline(task_id, segments, language, voice_type, proces
                 # Use cleaned text for TTS
                 tts_text = segment['text']  # This is already cleaned by parse_srt_content
                 
-                # EXTRA CLEANING: Remove any remaining numbers that might have sneaked through
+                # MINIMAL CLEANING: Only remove clear SRT index artifacts (not dialogue numbers)
                 import re
-                tts_text = re.sub(r'\b\d+\b', '', tts_text)  # Remove any isolated numbers
-                tts_text = re.sub(r'^\s*\d+\s*', '', tts_text)  # Remove numbers at start
+                # Only remove numbers that are clearly SRT indices (standalone at start of text)
+                tts_text = re.sub(r'^\s*\d+\s+', '', tts_text)  # Remove only leading index numbers
                 tts_text = re.sub(r'\s+', ' ', tts_text).strip()  # Clean spaces
                 
-                print(f"🗣️ Processing segment {segment['index']}: '{tts_text[:50]}...' (extra cleaned)")
+                print(f"🗣️ Processing segment {segment['index']}: '{tts_text[:50]}...' [{segment_start:.3f}s-{segment_end:.3f}s, duration={segment_duration:.3f}s]")
                 
                 # Validate text before TTS
-                if not tts_text or len(tts_text.strip()) < 3:
+                if not tts_text or len(tts_text.strip()) < 1:  # More lenient - just need 1 char
                     print(f"⚠️ Skipping segment {segment['index']} - text too short or empty after cleaning")
                     continue
                 
-                # Double check: ensure no standalone numbers remain
-                if re.match(r'^\s*\d+\s*$', tts_text):
+                # Less strict validation - allow most text content
+                if re.match(r'^\s*\d*\s*$', tts_text):  # Only skip if purely numbers/whitespace
                     print(f"⚠️ Skipping segment {segment['index']} - contains only numbers: '{tts_text}'")
                     continue
                 
-                # Direct TTS creation without async complications
+                # Create TTS audio
                 success = create_tts_audio_simple(
                     tts_text, 
                     temp_audio_path, 
@@ -372,14 +451,62 @@ def create_tts_from_srt_timeline(task_id, segments, language, voice_type, proces
                 )
                 
                 if success and os.path.exists(temp_audio_path):
+                    # IMPROVED: Ensure TTS audio matches segment duration exactly
+                    try:
+                        # Get actual TTS duration
+                        probe_cmd = ['ffprobe', '-v', 'quiet', '-show_entries', 'format=duration', '-of', 'csv=p=0', temp_audio_path]
+                        probe_result = subprocess.run(probe_cmd, capture_output=True, text=True, timeout=5)
+                        actual_tts_duration = float(probe_result.stdout.strip())
+                        
+                        print(f"🔍 TTS duration check: Expected={segment_duration:.3f}s, Generated={actual_tts_duration:.3f}s")
+                        
+                        # If TTS is significantly different from segment duration, adjust it
+                        if abs(actual_tts_duration - segment_duration) > 0.1:  # 100ms tolerance
+                            adjusted_path = temp_audio_path.replace('.wav', '_adjusted.wav')
+                            
+                            if actual_tts_duration > segment_duration:
+                                # TTS is too long - trim it
+                                adjust_cmd = [
+                                    'ffmpeg', '-i', temp_audio_path,
+                                    '-t', str(segment_duration),  # Trim to segment duration
+                                    '-ar', '22050', '-ac', '1', '-acodec', 'pcm_s16le',
+                                    adjusted_path, '-y', '-loglevel', 'quiet'
+                                ]
+                                print(f"✂️ Trimming TTS from {actual_tts_duration:.3f}s to {segment_duration:.3f}s")
+                            else:
+                                # TTS is too short - pad it with silence
+                                silence_duration = segment_duration - actual_tts_duration
+                                adjust_cmd = [
+                                    'ffmpeg', 
+                                    '-i', temp_audio_path,
+                                    '-f', 'lavfi', '-i', f'anullsrc=duration={silence_duration}:sample_rate=22050:channel_layout=mono',
+                                    '-filter_complex', '[0:a][1:a]concat=n=2:v=0:a=1[out]',
+                                    '-map', '[out]',
+                                    '-ar', '22050', '-ac', '1', '-acodec', 'pcm_s16le',
+                                    adjusted_path, '-y', '-loglevel', 'quiet'
+                                ]
+                                print(f"📏 Padding TTS from {actual_tts_duration:.3f}s to {segment_duration:.3f}s (adding {silence_duration:.3f}s silence)")
+                            
+                            adjust_result = subprocess.run(adjust_cmd, capture_output=True, text=True, timeout=10)
+                            
+                            if adjust_result.returncode == 0 and os.path.exists(adjusted_path):
+                                # Replace original with adjusted version
+                                os.replace(adjusted_path, temp_audio_path)
+                                print(f"✅ TTS duration adjusted successfully")
+                            else:
+                                print(f"⚠️ TTS adjustment failed, using original: {adjust_result.stderr}")
+                    
+                    except Exception as duration_error:
+                        print(f"⚠️ Duration adjustment failed: {duration_error} (using original TTS)")
+                    
                     segment_files.append({
                         'file': temp_audio_path,
-                        'start': segment['start'],
-                        'end': segment['end'],
-                        'duration': segment['end'] - segment['start'],
+                        'start': segment_start,
+                        'end': segment_end,
+                        'duration': segment_duration,
                         'index': segment['index']
                     })
-                    print(f"✅ Generated segment {segment['index']} ({segment['start']:.2f}s - {segment['end']:.2f}s)")
+                    print(f"✅ Generated segment {segment['index']} ({segment_start:.3f}s - {segment_end:.3f}s)")
                 else:
                     print(f"❌ Failed to create TTS for segment {segment['index']}")
                     
@@ -428,38 +555,63 @@ def create_timeline_audio_with_ffmpeg(segment_files, output_path, total_duration
         if not segment_files:
             return False
         
-        # Special case: single segment - simplified approach
+        print(f"🎵 Creating timeline with {len(segment_files)} segments, total duration: {total_duration:.2f}s")
+        
+        # Special case: single segment - IMPROVED approach
         if len(segment_files) == 1:
             segment = segment_files[0]
-            delay_ms = int(segment['start'] * 1000)
+            start_seconds = segment['start']
+            end_seconds = segment['end']
+            segment_duration = end_seconds - start_seconds
             
-            # Simple delay and pad approach for single segment
+            print(f"📍 Single segment timing: {start_seconds:.3f}s - {end_seconds:.3f}s (duration: {segment_duration:.3f}s)")
+            
+            # Create timeline with precise timing using atrim + adelay + apad
             cmd = [
                 'ffmpeg',
                 '-i', segment['file'],
-                '-filter_complex', f'[0:a]adelay={delay_ms}|{delay_ms},apad=whole_dur={total_duration}[out]',
+                '-filter_complex', 
+                f'[0:a]atrim=0:{segment_duration},'  # Trim to exact duration first
+                f'adelay={int(start_seconds * 1000)}|{int(start_seconds * 1000)},'  # Delay to start position
+                f'apad=whole_dur={total_duration}[out]',  # Pad to total duration
                 '-map', '[out]',
-                '-ar', '22050',
-                '-ac', '1',
+                '-ar', '22050',  # Force consistent sample rate
+                '-ac', '1',      # Force mono
+                '-acodec', 'pcm_s16le',  # Use uncompressed audio for accuracy
                 output_path, '-y'
             ]
             
-            print(f"🔧 Running single-segment FFmpeg command...")
+            print(f"🔧 Single-segment command: atrim=0:{segment_duration} → adelay={int(start_seconds * 1000)}ms → pad={total_duration}s")
             result = subprocess.run(cmd, capture_output=True, text=True)
             
             if result.returncode == 0:
                 print(f"✅ Single-segment timeline audio created successfully")
+                
+                # Verify output duration
+                verify_cmd = ['ffprobe', '-v', 'quiet', '-show_entries', 'format=duration', '-of', 'csv=p=0', output_path]
+                try:
+                    duration_result = subprocess.run(verify_cmd, capture_output=True, text=True, timeout=10)
+                    actual_duration = float(duration_result.stdout.strip())
+                    print(f"📏 Timeline verification: Expected={total_duration:.2f}s, Actual={actual_duration:.2f}s")
+                except:
+                    print("⚠️ Could not verify timeline duration")
+                
                 return True
             else:
                 print(f"❌ Single-segment FFmpeg error: {result.stderr}")
                 return False
         
-        # Multi-segment case: use mixing approach
-        # Create silent base audio
+        # Multi-segment case: IMPROVED mixing approach
+        print(f"🎛️ Multi-segment processing with {len(segment_files)} segments")
+        
+        # Create base silence with exact specifications
         base_audio = os.path.join(os.path.dirname(output_path), 'temp_silence.wav')
         cmd_silence = [
-            'ffmpeg', '-f', 'lavfi', '-i', f'anullsrc=duration={total_duration}:sample_rate=22050',
-            '-ar', '22050', '-ac', '1', base_audio, '-y'
+            'ffmpeg', 
+            '-f', 'lavfi', 
+            '-i', f'anullsrc=duration={total_duration}:sample_rate=22050:channel_layout=mono',
+            '-ar', '22050', '-ac', '1', '-acodec', 'pcm_s16le',
+            base_audio, '-y'
         ]
         
         result = subprocess.run(cmd_silence, capture_output=True, text=True)
@@ -467,25 +619,34 @@ def create_timeline_audio_with_ffmpeg(segment_files, output_path, total_duration
             print(f"❌ Failed to create silence: {result.stderr}")
             return False
         
-        # Build complex filter for mixing all segments
+        # Build complex filter with improved timing
         inputs = ['-i', base_audio]
         filter_parts = []
         
         for i, segment in enumerate(segment_files):
             inputs.extend(['-i', segment['file']])
-            # Add delay to position segment at correct time
-            delay_ms = int(segment['start'] * 1000)
-            filter_parts.append(f'[{i+1}:a]adelay={delay_ms}|{delay_ms}[delayed{i}]')
+            
+            start_ms = int(segment['start'] * 1000)
+            segment_duration = segment['end'] - segment['start']
+            
+            print(f"📍 Segment {i+1}: {segment['start']:.3f}s-{segment['end']:.3f}s (delay={start_ms}ms, duration={segment_duration:.3f}s)")
+            
+            # Apply trim first, then delay - more accurate timing
+            filter_parts.append(
+                f'[{i+1}:a]aresample=22050,aformat=sample_rates=22050:channel_layouts=mono,'
+                f'atrim=0:{segment_duration},'  # Trim to exact segment duration
+                f'adelay={start_ms}|{start_ms}[delayed{i}]'  # Then apply delay
+            )
         
         # Combine all delayed segments with the base silence
         mix_inputs = '[0:a]'
         for i in range(len(segment_files)):
             mix_inputs += f'[delayed{i}]'
         
-        # Build complete filter complex
-        filter_complex = ';'.join(filter_parts) + f';{mix_inputs}amix=inputs={len(segment_files)+1}:duration=longest[out]'
+        # Build complete filter complex with improved mixing
+        filter_complex = ';'.join(filter_parts) + f';{mix_inputs}amix=inputs={len(segment_files)+1}:duration=longest:dropout_transition=0[out]'
         
-        # Final FFmpeg command
+        # Final FFmpeg command with better audio handling
         cmd = [
             'ffmpeg'
         ] + inputs + [
@@ -493,10 +654,11 @@ def create_timeline_audio_with_ffmpeg(segment_files, output_path, total_duration
             '-map', '[out]',
             '-ar', '22050',
             '-ac', '1',
+            '-acodec', 'pcm_s16le',  # Uncompressed for accuracy
             output_path, '-y'
         ]
         
-        print(f"🔧 Running multi-segment FFmpeg command...")
+        print(f"🔧 Running multi-segment FFmpeg command with {len(segment_files)} inputs...")
         result = subprocess.run(cmd, capture_output=True, text=True)
         
         # Cleanup base audio
@@ -505,13 +667,26 @@ def create_timeline_audio_with_ffmpeg(segment_files, output_path, total_duration
         
         if result.returncode == 0:
             print(f"✅ Multi-segment timeline audio created successfully")
+            
+            # Verify output duration
+            verify_cmd = ['ffprobe', '-v', 'quiet', '-show_entries', 'format=duration', '-of', 'csv=p=0', output_path]
+            try:
+                duration_result = subprocess.run(verify_cmd, capture_output=True, text=True, timeout=10)
+                actual_duration = float(duration_result.stdout.strip())
+                print(f"📏 Timeline verification: Expected={total_duration:.2f}s, Actual={actual_duration:.2f}s")
+            except:
+                print("⚠️ Could not verify timeline duration")
+            
             return True
         else:
             print(f"❌ Multi-segment FFmpeg error: {result.stderr}")
+            print(f"📝 Command that failed: {' '.join(cmd[:10])}... (truncated)")
             return False
             
     except Exception as e:
         print(f"❌ Error in timeline audio creation: {e}")
+        import traceback
+        traceback.print_exc()
         return False
 
 def check_disk_space(file_size_bytes, upload_folder):
@@ -717,10 +892,25 @@ def upload_srt(task_id):
     try:
         # Read and parse SRT content
         srt_content = file.read().decode('utf-8')
+        
+        # DEBUG: Log the uploaded SRT content
+        print(f"🔍 DEBUG: SRT Upload for task {task_id}")
+        print(f"📄 Filename: {file.filename}")
+        print(f"📄 Content length: {len(srt_content)} characters")
+        print(f"📄 First 300 characters: {repr(srt_content[:300])}")
+        
+        # Fix f-string backslash issue
+        double_newline = '\n\n'
+        print(f"📄 Number of {double_newline!r} blocks: {len(srt_content.strip().split(double_newline))}")
+        
         segments = parse_srt_content(srt_content)
         
+        print(f"📊 DEBUG: Parsed {len(segments)} segments from uploaded SRT")
+        for i, segment in enumerate(segments):
+            print(f"  🎬 Segment {segment['index']}: {segment['start']:.3f}s-{segment['end']:.3f}s - '{segment['text'][:40]}...'")
+        
         if not segments:
-            return jsonify({'error': 'Invalid SRT format'}), 400
+            return jsonify({'error': 'Invalid SRT format or no valid segments found'}), 400
         
         # Save parsed segments
         processing_status[task_id]['uploaded_srt'] = {
@@ -729,6 +919,8 @@ def upload_srt(task_id):
             'filename': secure_filename(file.filename)
         }
         
+        print(f"✅ SRT upload successful: {len(segments)} segments saved for task {task_id}")
+        
         return jsonify({
             'message': 'SRT uploaded successfully',
             'segments_count': len(segments),
@@ -736,6 +928,9 @@ def upload_srt(task_id):
         })
         
     except Exception as e:
+        print(f"❌ Error processing SRT upload: {str(e)}")
+        import traceback
+        traceback.print_exc()
         return jsonify({'error': f'Error processing SRT: {str(e)}'}), 400
 
 @app.route('/api/generate_voice_from_srt/<task_id>', methods=['POST'])
@@ -1032,11 +1227,21 @@ def create_video_with_voice(task_id):
             # Build FFmpeg command with audio mixing
             print(f"🎵 Audio settings: keep_original={keep_original_audio}, original_vol={original_volume}%, voice_vol={voice_volume}%")
             
+            # FIXED: Build complete command with proper input order
             cmd = [
                 'ffmpeg',
                 '-i', video_path,      # Input 0: Original video
                 '-i', final_audio_path # Input 1: TTS audio timeline
             ]
+            
+            # Add SRT as input FIRST (if available)
+            subtitle_added = False
+            if srt_path and os.path.exists(srt_path):
+                print(f"🔍 Original SRT path: {srt_path}")
+                print(f"🔍 SRT file exists: {os.path.exists(srt_path)}")
+                cmd.extend(['-i', srt_path])  # Input 2: SRT subtitles
+                subtitle_added = True
+                print(f"📝 Added SRT as input 2")
             
             # Build audio filter based on settings
             if keep_original_audio and original_volume > 0:
@@ -1062,31 +1267,21 @@ def create_video_with_voice(task_id):
                 ])
                 print(f"🎤 Audio: Voice only at {voice_volume}%")
             
+            # Add subtitle mapping if SRT was added
+            if subtitle_added:
+                cmd.extend(['-map', '2:s'])   # Map subtitle stream
+                cmd.extend(['-c:s', 'mov_text'])  # Subtitle codec
+                print(f"📝 Added subtitle mapping")
+            else:
+                print(f"⚠️ No subtitles added - SRT path: {srt_path}, exists: {os.path.exists(srt_path) if srt_path else 'N/A'}")
+            
             cmd.extend([
                 '-c:v', 'libx264',
                 '-c:a', 'aac',
                 '-preset', 'medium',
-                '-crf', '23'
+                '-crf', '23',
+                final_video_path, '-y'
             ])
-            
-            # Add subtitles if available (with proper path escaping)
-            if srt_path and os.path.exists(srt_path):
-                # Print debug info
-                print(f"🔍 Original SRT path: {srt_path}")
-                print(f"🔍 SRT file exists: {os.path.exists(srt_path)}")
-                
-                # Use forward slashes for FFmpeg (works on Windows too)
-                escaped_srt_path = srt_path.replace('\\', '/')
-                print(f"🔍 Escaped SRT path: {escaped_srt_path}")
-                
-                cmd.extend([
-                    '-vf', f'subtitles={escaped_srt_path}:force_style=\'FontSize=20,PrimaryColour=&Hffffff,OutlineColour=&H000000,Outline=1\''
-                ])
-                print(f"📝 Added subtitles filter to FFmpeg command")
-            else:
-                print(f"⚠️ Skipping subtitles - SRT path: {srt_path}, exists: {os.path.exists(srt_path) if srt_path else 'N/A'}")
-            
-            cmd.extend([final_video_path, '-y'])
             
             processing_status[task_id]['progress'] = 90
             
@@ -1108,12 +1303,19 @@ def create_video_with_voice(task_id):
                 print(f"❌ FFmpeg failed with subtitles, trying without subtitles...")
                 print(f"Error: {result.stderr}")
                 
-                # Fallback: Create video without subtitles (but keep audio mixing)
+                # Fallback: Create video with proper input order
                 cmd_no_subs = [
                     'ffmpeg',
                     '-i', video_path,      # Input 0: Original video
                     '-i', final_audio_path # Input 1: TTS audio timeline
                 ]
+                
+                # Add SRT as input FIRST in fallback too
+                fallback_subtitle_added = False
+                if srt_path and os.path.exists(srt_path):
+                    cmd_no_subs.extend(['-i', srt_path])  # Input 2: SRT
+                    fallback_subtitle_added = True
+                    print(f"📝 Added subtitles to fallback as input 2")
                 
                 # Apply same audio mixing for fallback
                 if keep_original_audio and original_volume > 0:
@@ -1133,6 +1335,12 @@ def create_video_with_voice(task_id):
                         '-map', '0:v',
                         '-map', '[audio]'
                     ])
+                
+                # Add subtitle mapping if available
+                if fallback_subtitle_added:
+                    cmd_no_subs.extend(['-map', '2:s'])   # Map subtitle stream
+                    cmd_no_subs.extend(['-c:s', 'mov_text'])  # Subtitle codec
+                    print(f"📝 Added subtitle mapping to fallback")
                 
                 cmd_no_subs.extend([
                     '-c:v', 'libx264',
@@ -1231,10 +1439,12 @@ def create_final_video(task_id):
             ]
             
             if srt_path and os.path.exists(srt_path):
-                # Use forward slashes for FFmpeg (works on Windows too)
-                escaped_srt_path = srt_path.replace('\\', '/')
-                print(f"🔍 Advanced mode - SRT path: {escaped_srt_path}")
-                cmd.extend(['-vf', f'subtitles={escaped_srt_path}:force_style=\'FontSize=20,PrimaryColour=&Hffffff,OutlineColour=&H000000,Outline=1\''])
+                print(f"🔍 Advanced mode - SRT path: {srt_path}")
+                # Use input method for subtitles (more reliable)
+                cmd.extend(['-i', srt_path])      # Input 2: SRT
+                cmd.extend(['-map', '2:s'])       # Map subtitle stream  
+                cmd.extend(['-c:s', 'mov_text'])  # Subtitle codec
+                print(f"📝 Advanced mode: Added SRT as input stream")
             
             cmd.extend([final_video_path, '-y'])
             
