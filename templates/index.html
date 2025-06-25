@@ -91,72 +91,172 @@
                 </div>
 
                 <div class="tool-section">
-                    <h3><i class="fas fa-microphone"></i> Tạo lồng tiếng</h3>
-                    <div class="voice-controls">
-                        <div class="voice-settings">
-                            <label>Nguồn phụ đề:</label>
-                            <div class="radio-group">
-                                <label class="radio-label">
-                                    <input type="radio" name="subtitle-source" value="original" id="source-original" checked>
-                                    <span class="radio-checkmark"></span>
-                                    <span class="radio-text">
-                                        <i class="fas fa-file-alt"></i>
-                                        File .srt gốc
-                                    </span>
-                                </label>
-                                <label class="radio-label">
-                                    <input type="radio" name="subtitle-source" value="timeline" id="source-timeline">
-                                    <span class="radio-checkmark"></span>
-                                    <span class="radio-text">
-                                        <i class="fas fa-film"></i>
-                                        Timeline đã chỉnh sửa
-                                    </span>
-                                </label>
+                    <h3><i class="fas fa-rocket"></i> Tạo Video Hoàn Chỉnh</h3>
+                    <div class="main-action">
+                        <div class="action-description">
+                            <p><strong>Một nút - Làm tất cả!</strong></p>
+                            <ul style="margin: 10px 0; padding-left: 20px; font-size: 14px;">
+                                <li>✅ Tạo lồng tiếng AI từ phụ đề</li>
+                                <li>✅ Ghép lồng tiếng vào video</li>
+                                <li>✅ Thêm phụ đề hiển thị</li>
+                                <li>✅ Xuất video hoàn chỉnh</li>
+                            </ul>
+                        </div>
+                        
+                        <div class="quick-settings">
+                            <div class="setting-row">
+                                <label>Ngôn ngữ lồng tiếng:</label>
+                                <select id="voice-language" style="width: 100%;">
+                                    <option value="vi">🇻🇳 Tiếng Việt</option>
+                                    <option value="en">🇺🇸 English</option>
+                                    <option value="zh">🇨🇳 中文</option>
+                                    <option value="ja">🇯🇵 日本語</option>
+                                    <option value="ko">🇰🇷 한국어</option>
+                                    <option value="th">🇹🇭 ไทย</option>
+                                    <option value="fr">🇫🇷 Français</option>
+                                    <option value="es">🇪🇸 Español</option>
+                                    <option value="de">🇩🇪 Deutsch</option>
+                                </select>
                             </div>
-                            <div class="source-info" id="source-info">
-                                <small><i class="fas fa-info-circle"></i> Sẽ sử dụng file .srt gốc chưa chỉnh sửa</small>
+                            <div class="setting-row">
+                                <label>Giọng nói:</label>
+                                <select id="voice-type" style="width: 100%;">
+                                    <option value="female">🎤 Nữ (HoaiMy)</option>
+                                    <option value="male">🎤 Nam (NamMinh)</option>
+                                </select>
                             </div>
                         </div>
-                        <div class="voice-settings">
-                            <label>Ngôn ngữ lồng tiếng:</label>
-                            <select id="voice-language">
-                                <option value="vi">🇻🇳 Tiếng Việt</option>
-                                <option value="en">🇺🇸 English</option>
-                                <option value="zh">🇨🇳 中文</option>
-                                <option value="ja">🇯🇵 日本語</option>
-                                <option value="ko">🇰🇷 한국어</option>
-                                <option value="th">🇹🇭 ไทย</option>
-                                <option value="fr">🇫🇷 Français</option>
-                                <option value="es">🇪🇸 Español</option>
-                                <option value="de">🇩🇪 Deutsch</option>
-                            </select>
-                        </div>
-                        <div class="voice-settings">
-                            <label>Giọng nói:</label>
-                            <select id="voice-type">
-                                <option value="female">Nữ (HoaiMy)</option>
-                                <option value="male">Nam (NamMinh)</option>
-                            </select>
-                        </div>
-                        <div class="voice-settings">
-                            <label>Tốc độ đọc:</label>
-                            <div class="speed-control">
-                                <input type="range" id="speech-rate" min="0.5" max="2.0" step="0.1" value="1.0">
-                                <span id="speech-rate-value">1.0x</span>
-                            </div>
-                            <small>Từ 0.5x (chậm) đến 2.0x (nhanh)</small>
-                        </div>
-                        <button class="btn btn-primary" id="generate-voice-btn" disabled>
-                            <i class="fas fa-volume-up"></i>
-                            Tạo lồng tiếng Edge TTS
+
+                        <button class="btn btn-success btn-large" id="create-video-with-voice-btn" disabled>
+                            <i class="fas fa-magic"></i>
+                            <span>TẠO VIDEO HOÀN CHỈNH</span>
+                            <small>Lồng tiếng + Phụ đề + Xuất video</small>
                         </button>
-                        <div class="progress-container" id="voice-progress" style="display: none;">
+                        
+                        <div class="progress-container" id="combined-progress" style="display: none;">
                             <div class="progress-bar">
                                 <div class="progress-fill" style="width: 0%"></div>
                             </div>
                             <span class="progress-text">0%</span>
+                            <div class="progress-message" id="progress-message">Đang xử lý...</div>
                         </div>
                     </div>
+
+                    <!-- Advanced Settings (Collapsible) -->
+                    <details class="advanced-settings" style="margin-top: 15px;">
+                        <summary style="cursor: pointer; color: #666; padding: 10px; background: #f8f9fa; border-radius: 5px;">
+                            <i class="fas fa-cog"></i> Cài đặt nâng cao (tùy chọn)
+                        </summary>
+                        <div style="margin-top: 10px; padding: 15px; border: 1px solid #ddd; border-radius: 5px; background: #fafbfc;">
+                            <div class="voice-settings">
+                                <label>Nguồn phụ đề:</label>
+                                <div class="radio-group">
+                                    <label class="radio-label">
+                                        <input type="radio" name="subtitle-source" value="original" id="source-original" checked>
+                                        <span class="radio-checkmark"></span>
+                                        <span class="radio-text">
+                                            <i class="fas fa-file-alt"></i>
+                                            File .srt gốc
+                                        </span>
+                                    </label>
+                                    <label class="radio-label">
+                                        <input type="radio" name="subtitle-source" value="timeline" id="source-timeline">
+                                        <span class="radio-checkmark"></span>
+                                        <span class="radio-text">
+                                            <i class="fas fa-film"></i>
+                                            Timeline đã chỉnh sửa
+                                        </span>
+                                    </label>
+                                </div>
+                                <div class="source-info" id="source-info">
+                                    <small><i class="fas fa-info-circle"></i> Sẽ sử dụng file .srt gốc chưa chỉnh sửa</small>
+                                </div>
+                            </div>
+                            <div class="voice-settings">
+                                <label>Tốc độ đọc:</label>
+                                <div class="speed-control">
+                                    <input type="range" id="speech-rate" min="0.5" max="2.0" step="0.1" value="1.0">
+                                    <span id="speech-rate-value">1.0x</span>
+                                </div>
+                                <small>Từ 0.5x (chậm) đến 2.0x (nhanh)</small>
+                            </div>
+                            
+                            <!-- Audio Mixing Settings -->
+                            <div class="audio-mixing-settings" style="margin-top: 15px; padding: 15px; border: 1px solid #e0e0e0; border-radius: 5px; background: #f9f9f9;">
+                                <h4 style="margin: 0 0 10px 0; color: #333; font-size: 14px;">
+                                    <i class="fas fa-volume-up"></i> Cài đặt âm thanh
+                                </h4>
+                                
+                                <div class="voice-settings">
+                                    <label class="checkbox-label">
+                                        <input type="checkbox" id="keep-original-audio" checked>
+                                        <span class="checkmark"></span>
+                                        Giữ lại âm thanh gốc
+                                    </label>
+                                    <small style="display: block; margin-top: 5px; color: #666;">
+                                        Nếu bỏ chọn, video sẽ chỉ có lồng tiếng mới
+                                    </small>
+                                </div>
+                                
+                                <div class="audio-volume-controls" id="audio-volume-controls">
+                                    <div class="voice-settings">
+                                        <label>Âm lượng âm thanh gốc:</label>
+                                        <div class="volume-control">
+                                            <input type="range" id="original-volume" min="0" max="100" step="5" value="30">
+                                            <span id="original-volume-value">30%</span>
+                                        </div>
+                                        <small>Giảm âm thanh gốc để lồng tiếng rõ hơn</small>
+                                    </div>
+                                    
+                                    <div class="voice-settings">
+                                        <label>Âm lượng lồng tiếng:</label>
+                                        <div class="volume-control">
+                                            <input type="range" id="voice-volume" min="0" max="100" step="5" value="100">
+                                            <span id="voice-volume-value">100%</span>
+                                        </div>
+                                        <small>Điều chỉnh độ to của giọng lồng tiếng</small>
+                                    </div>
+                                </div>
+                                
+                                <div class="audio-presets" style="margin-top: 10px;">
+                                    <label>Cài đặt nhanh:</label>
+                                    <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 5px;">
+                                        <button type="button" class="btn btn-sm btn-outline-secondary audio-preset" data-original="0" data-voice="100">
+                                            <i class="fas fa-microphone"></i> Chỉ lồng tiếng
+                                        </button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary audio-preset" data-original="20" data-voice="100">
+                                            <i class="fas fa-balance-scale"></i> Lồng tiếng chính
+                                        </button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary audio-preset" data-original="50" data-voice="80">
+                                            <i class="fas fa-equals"></i> Cân bằng
+                                        </button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary audio-preset" data-original="100" data-voice="0">
+                                            <i class="fas fa-music"></i> Chỉ âm thanh gốc
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <!-- Advanced individual buttons -->
+                            <div class="advanced-buttons" style="margin-top: 15px; display: flex; gap: 10px; flex-wrap: wrap;">
+                                <button class="btn btn-outline-primary" id="generate-voice-btn" disabled>
+                                    <i class="fas fa-volume-up"></i>
+                                    Chỉ tạo lồng tiếng
+                                </button>
+                                <button class="btn btn-outline-secondary" id="create-final-video-btn" disabled>
+                                    <i class="fas fa-film"></i>
+                                    Chỉ ghép video
+                                </button>
+                            </div>
+                            
+                            <div class="progress-container" id="voice-progress" style="display: none;">
+                                <div class="progress-bar">
+                                    <div class="progress-fill" style="width: 0%"></div>
+                                </div>
+                                <span class="progress-text">0%</span>
+                            </div>
+                        </div>
+                    </details>
                 </div>
 
                 <div class="tool-section">
@@ -283,6 +383,18 @@
                             </div>
                             <span class="progress-text">0%</span>
                         </div>
+                    </div>
+                </div>
+
+                <div class="tool-section">
+                    <h3><i class="fas fa-tools"></i> Công cụ khác</h3>
+                    <div class="utility-controls">
+                        <button id="manual-cleanup-btn" class="btn btn-secondary btn-sm">
+                            <i class="fas fa-broom"></i> Dọn dẹp file cũ
+                        </button>
+                        <small style="display: block; margin-top: 5px; color: #666;">
+                            Xóa các file tạm thời để giải phóng dung lượng
+                        </small>
                     </div>
                 </div>
             </div>

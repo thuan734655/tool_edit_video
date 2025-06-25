@@ -75,12 +75,22 @@ class VideoEditor {
             this.generateSubtitles();
         });
 
+        this.addEventListenerSafely('create-video-with-voice-btn', 'click', () => {
+            this.createVideoWithVoice();
+        });
+
+        // Advanced options (separate functions)
         this.addEventListenerSafely('generate-voice-btn', 'click', () => {
             this.generateVoice();
         });
 
         this.addEventListenerSafely('create-final-video-btn', 'click', () => {
             this.createFinalVideo();
+        });
+
+        // Cleanup button
+        this.addEventListenerSafely('manual-cleanup-btn', 'click', () => {
+            this.manualCleanup();
         });
 
         // Download buttons
@@ -171,6 +181,26 @@ class VideoEditor {
         // Speech rate control
         this.addEventListenerSafely('speech-rate', 'input', (e) => {
             this.updateSpeechRateDisplay(e.target.value);
+        });
+
+        // Audio controls
+        this.addEventListenerSafely('keep-original-audio', 'change', (e) => {
+            this.toggleAudioVolumeControls(e.target.checked);
+        });
+
+        this.addEventListenerSafely('original-volume', 'input', (e) => {
+            this.updateVolumeDisplay('original-volume-value', e.target.value);
+        });
+
+        this.addEventListenerSafely('voice-volume', 'input', (e) => {
+            this.updateVolumeDisplay('voice-volume-value', e.target.value);
+        });
+
+        // Audio preset buttons
+        document.querySelectorAll('.audio-preset').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                this.applyAudioPreset(e.target);
+            });
         });
 
         // Subtitle customization controls
@@ -413,17 +443,18 @@ class VideoEditor {
             
             const speechSettings = this.getSpeechSettings();
             
-            // Send timeline segments to server
-            const response = await fetch(`/api/generate_voice_from_timeline/${this.currentTaskId}`, {
+            // Send timeline segments to server using the correct endpoint
+            const response = await fetch(`/api/generate_voice_from_srt/${this.currentTaskId}`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json'
                 },
                 body: JSON.stringify({
-                    segments: this.subtitleSegments,
+                    segments: this.subtitleSegments, // Pass timeline segments
                     voice_speed: speechSettings.rate,
                     voice_language: speechSettings.language,
-                    voice_type: speechSettings.voice
+                    voice_type: speechSettings.voice,
+                    use_timeline: true // Flag to indicate using timeline data
                 })
             });
 
@@ -450,7 +481,7 @@ class VideoEditor {
                 this.hideProgress('voice-progress');
             }
         } catch (error) {
-            this.showNotification('Lỗi kết nối!', 'error');
+            this.showNotification('Lỗi kết nối server! Kiểm tra internet và thử lại.', 'error');
             console.error('Timeline voice generation error:', error);
             this.hideProgress('voice-progress');
         } finally {
@@ -476,7 +507,7 @@ class VideoEditor {
                     voice_speed: speechSettings.rate,
                     voice_language: speechSettings.language,
                     voice_type: speechSettings.voice,
-                    use_original: true
+                    use_original: true // Use original SRT file
                 })
             });
 
@@ -505,7 +536,7 @@ class VideoEditor {
                 this.hideProgress('voice-progress');
             }
         } catch (error) {
-            this.showNotification('Lỗi kết nối!', 'error');
+            this.showNotification('Lỗi kết nối server! Kiểm tra internet và thử lại.', 'error');
             console.error('Original SRT voice generation error:', error);
             this.hideProgress('voice-progress');
         } finally {
@@ -582,6 +613,36 @@ class VideoEditor {
         }
     }
 
+    async manualCleanup() {
+        this.showLoading('Đang dọn dẹp file cũ...');
+        
+        try {
+            const response = await fetch('/api/cleanup', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                }
+            });
+            
+            const result = await response.json();
+            
+            if (response.ok && result.success) {
+                if (result.cleaned_files > 0) {
+                    this.showNotification(`🧹 Đã dọn dẹp ${result.cleaned_files} file, giải phóng ${result.freed_space_mb}MB dung lượng!`, 'success');
+                } else {
+                    this.showNotification('✅ Không có file cũ để dọn dẹp!', 'info');
+                }
+            } else {
+                this.showNotification(result.error || 'Lỗi dọn dẹp file!', 'error');
+            }
+        } catch (error) {
+            this.showNotification('Lỗi kết nối server!', 'error');
+            console.error('Cleanup error:', error);
+        } finally {
+            this.hideLoading();
+        }
+    }
+
     async loadSRTFile(file) {
         try {
             const text = await file.text();
@@ -611,6 +672,9 @@ class VideoEditor {
                 } else {
                     console.error('❌ Timeline editor element not found!');
                 }
+                
+                // Update status to help with button detection
+                this.updateStatus(`✅ SRT uploaded với ${segments.length} phụ đề! Có thể tạo video hoàn chỉnh.`);
                 
                 // Enable voice generation button
                 this.updateVoiceButtonState();
@@ -660,6 +724,9 @@ class VideoEditor {
                     this.displaySubtitlesInEditor(segments);
                     
                     console.log(`📋 Loaded ${segments.length} generated subtitle segments`);
+                    
+                    // Update button state after loading segments
+                    this.updateVoiceButtonState();
                     
                     // Always show timeline editor when we have segments
                     const timelineEditor = document.getElementById('timeline-editor');
@@ -810,11 +877,50 @@ class VideoEditor {
     }
 
     startStatusPolling() {
-        setInterval(async () => {
+        let pollInterval = 5000; // Start with 5 seconds
+        let consecutiveNoTaskCount = 0;
+        let consecutiveErrorCount = 0;
+        let lastStatus = null;
+        
+        const poll = async () => {
             if (this.currentTaskId) {
-                await this.pollStatus();
+                try {
+                    await this.pollStatus();
+                    consecutiveErrorCount = 0;
+                    consecutiveNoTaskCount = 0;
+                    
+                    // Adaptive polling based on processing state
+                    const statusElem = document.getElementById('status-text');
+                    const currentStatusText = statusElem ? statusElem.textContent : '';
+                    
+                    // Fast polling during active processing
+                    if (currentStatusText.includes('Đang') || currentStatusText.includes('processing')) {
+                        pollInterval = 4000; // 4 seconds during active work
+                    } else {
+                        pollInterval = 8000; // 8 seconds when idle
+                    }
+                    
+                } catch (error) {
+                    consecutiveErrorCount++;
+                    // Exponential backoff on errors
+                    pollInterval = Math.min(30000, 5000 * Math.pow(2, consecutiveErrorCount));
+                }
+            } else {
+                consecutiveNoTaskCount++;
+                // Very slow polling when no task
+                if (consecutiveNoTaskCount > 3) {
+                    pollInterval = 20000; // 20 seconds when no task for a while
+                } else {
+                    pollInterval = 10000; // 10 seconds initially
+                }
             }
-        }, 2000); // Poll every 2 seconds
+            
+            // Schedule next poll
+            setTimeout(poll, pollInterval);
+        };
+        
+        // Start polling
+        poll();
     }
 
     async pollStatus() {
@@ -824,35 +930,44 @@ class VideoEditor {
 
             if (response.ok) {
                 this.updateProcessingStatus(status);
+            } else {
+                console.warn('Status polling failed:', status);
             }
         } catch (error) {
             console.error('Status polling error:', error);
+            // Don't show notifications for polling errors to avoid spam
         }
     }
 
     updateProcessingStatus(status) {
         const currentStatus = status.status;
         const progress = status.progress || 0;
+        const voiceProgress = status.voice_progress || 0;
 
         // Update status text
         this.updateStatus(status.message || currentStatus);
 
         // Handle different statuses
         switch (currentStatus) {
-            case 'video_uploaded':
+            case 'uploaded':
                 this.enableProcessingButtons();
                 break;
 
-            case 'processing_subtitles':
+            case 'processing':
                 this.showProgress('subtitle-progress');
                 this.updateProgressBar('subtitle-progress', progress);
                 document.getElementById('generate-subtitles-btn').disabled = true;
                 break;
 
-            case 'subtitles_completed':
+            case 'completed':
                 this.hideProgress('subtitle-progress');
                 document.getElementById('generate-subtitles-btn').disabled = false;
-                document.getElementById('generate-voice-btn').disabled = false;
+                
+                // Update status text to help with button state detection
+                this.updateStatus('✅ Phụ đề đã được tạo thành công! Có thể tạo video hoàn chỉnh.');
+                
+                // Enable voice button
+                this.updateVoiceButtonState();
                 this.showNotification('✅ Phụ đề đã được tạo thành công!', 'success');
                 
                 // Auto-load subtitle segments and show timeline
@@ -860,33 +975,66 @@ class VideoEditor {
                 break;
 
             case 'processing_voice':
+                // Show both voice progress and combined progress for new UI
                 this.showProgress('voice-progress');
-                this.updateProgressBar('voice-progress', progress);
-                document.getElementById('generate-voice-btn').disabled = true;
+                this.showProgress('combined-progress');
+                this.updateProgressBar('voice-progress', voiceProgress > 0 ? voiceProgress : progress);
+                this.updateProgressBar('combined-progress', voiceProgress > 0 ? voiceProgress : progress);
+                this.updateProgressMessage('Đang tạo lồng tiếng AI...');
+                
+                const createBtn = document.getElementById('create-video-with-voice-btn');
+                if (createBtn) {
+                    createBtn.disabled = true;
+                    createBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i><span>TẠO LỒNG TIẾNG...</span><small>Đang xử lý</small>';
+                }
+                
+                const generateVoiceBtn = document.getElementById('generate-voice-btn');
+                if (generateVoiceBtn) generateVoiceBtn.disabled = true;
                 break;
 
             case 'voice_completed':
                 this.hideProgress('voice-progress');
-                document.getElementById('generate-voice-btn').disabled = false;
-                document.getElementById('create-final-video-btn').disabled = false;
+                this.updateVoiceButtonState();
+                const createFinalBtn = document.getElementById('create-final-video-btn');
+                if (createFinalBtn) createFinalBtn.disabled = false;
                 this.showNotification('✅ Lồng tiếng đã được tạo thành công!', 'success');
+                this.updateStatus('Lồng tiếng hoàn thành! Có thể tạo video cuối cùng.');
                 break;
 
             case 'creating_final_video':
                 this.showProgress('final-progress');
+                this.showProgress('combined-progress');
                 this.updateProgressBar('final-progress', progress);
-                document.getElementById('create-final-video-btn').disabled = true;
+                this.updateProgressBar('combined-progress', progress);
+                this.updateProgressMessage('Đang ghép lồng tiếng vào video...');
+                
+                const createBtn2 = document.getElementById('create-video-with-voice-btn');
+                if (createBtn2) {
+                    createBtn2.disabled = true;
+                    createBtn2.innerHTML = '<i class="fas fa-spinner fa-spin"></i><span>GHÉP VIDEO...</span><small>Sắp hoàn thành</small>';
+                }
+                
+                const createFinalBtn2 = document.getElementById('create-final-video-btn');
+                if (createFinalBtn2) createFinalBtn2.disabled = true;
                 break;
 
             case 'final_video_completed':
                 this.hideProgress('final-progress');
-                document.getElementById('create-final-video-btn').disabled = false;
-                this.showNotification('✅ Video cuối cùng đã được tạo thành công!', 'success');
+                this.hideProgress('voice-progress');
+                this.hideProgress('combined-progress');
+                this.updateVoiceButtonState();
                 
-                // Show download button
-                const downloadBtn = document.getElementById('download-video-btn');
-                if (downloadBtn) {
-                    downloadBtn.style.display = 'block';
+                // Reset button and show success
+                this.resetCreateButton();
+                this.showNotification('🎉 Video hoàn chỉnh với lồng tiếng đã được tạo thành công!', 'success');
+                this.updateStatus('Video hoàn chỉnh đã sẵn sàng để tải về!');
+                
+                // Enable export button
+                const exportBtn = document.getElementById('export-btn');
+                if (exportBtn) {
+                    exportBtn.disabled = false;
+                    exportBtn.classList.add('btn-success');
+                    exportBtn.innerHTML = '<i class="fas fa-download"></i> TẢI VỀ VIDEO';
                 }
                 break;
 
@@ -894,7 +1042,13 @@ class VideoEditor {
                 this.hideProgress('subtitle-progress');
                 this.hideProgress('voice-progress');
                 this.hideProgress('final-progress');
-                this.showNotification(`❌ Lỗi: ${status.message}`, 'error');
+                this.hideProgress('combined-progress');
+                
+                // Reset create button
+                this.resetCreateButton();
+                
+                const errorMsg = status.error || status.voice_error || status.final_error || 'Có lỗi xảy ra';
+                this.showNotification(`❌ Lỗi: ${errorMsg}`, 'error');
                 this.enableProcessingButtons();
                 break;
         }
@@ -903,6 +1057,28 @@ class VideoEditor {
         if (status.srt_path && this.subtitleSegments.length === 0) {
             console.log('🎞️ SRT detected in status, loading timeline...');
             this.loadSubtitleSegments();
+        }
+        
+        // Voice status handling (additional check)
+        if (status.voice_status) {
+            switch (status.voice_status) {
+                case 'processing':
+                    this.showProgress('voice-progress');
+                    this.updateProgressBar('voice-progress', voiceProgress);
+                    break;
+                case 'completed':
+                    this.hideProgress('voice-progress');
+                    this.updateVoiceButtonState();
+                    if (currentStatus !== 'voice_completed' && currentStatus !== 'final_video_completed') {
+                        this.showNotification('✅ Lồng tiếng hoàn thành!', 'success');
+                    }
+                    break;
+                case 'error':
+                    this.hideProgress('voice-progress');
+                    this.showNotification(`❌ Lỗi tạo lồng tiếng: ${status.voice_error}`, 'error');
+                    this.enableProcessingButtons();
+                    break;
+            }
         }
     }
 
@@ -997,24 +1173,48 @@ class VideoEditor {
     }
 
     enableProcessingButtons() {
-        document.getElementById('generate-subtitles-btn').disabled = false;
+        const generateSubtitlesBtn = document.getElementById('generate-subtitles-btn');
+        if (generateSubtitlesBtn) {
+            generateSubtitlesBtn.disabled = false;
+        }
+        
+        // Update voice button state
+        this.updateVoiceButtonState();
+        
+        // For uploaded case - show message
+        this.updateStatus('Video đã upload thành công! Hãy tạo phụ đề trước.');
     }
 
     updateVoiceButtonState() {
-        const scriptText = document.getElementById('script-text').value.trim();
+        const createVideoWithVoiceBtn = document.getElementById('create-video-with-voice-btn');
         const generateVoiceBtn = document.getElementById('generate-voice-btn');
-        const selectedSource = document.querySelector('input[name="subtitle-source"]:checked')?.value;
         
-        if (selectedSource === 'timeline') {
-            // Enable if we have timeline segments
-            generateVoiceBtn.disabled = this.subtitleSegments.length === 0;
-        } else if (selectedSource === 'original') {
-            // Enable if we have a task (original SRT should be available)
-            generateVoiceBtn.disabled = !this.currentTaskId;
-        } else {
-            // Fallback to script text
-            generateVoiceBtn.disabled = !scriptText || !this.currentTaskId;
+        if (!createVideoWithVoiceBtn) return;
+        
+        // Simplified logic for new UI: Enable if we have a task and subtitles
+        const hasTask = this.currentTaskId;
+        const hasSubtitles = this.hasSubtitleData();
+        
+        // Enable main button if we have task and subtitles
+        createVideoWithVoiceBtn.disabled = !(hasTask && hasSubtitles);
+        
+        // Update advanced button (if exists)
+        if (generateVoiceBtn) {
+            generateVoiceBtn.disabled = !(hasTask && hasSubtitles);
         }
+        
+        // Debug info
+        console.log(`🔘 Button state: Task=${hasTask}, Subtitles=${hasSubtitles}, Enabled=${hasTask && hasSubtitles}`);
+    }
+
+    // Helper method to check if we have subtitle data
+    hasSubtitleData() {
+        // Check if we have any subtitle source available
+        const hasTimeline = this.subtitleSegments && this.subtitleSegments.length > 0;
+        const hasGeneratedSRT = document.getElementById('status-text').textContent.includes('completed');
+        const hasUploadedSRT = document.getElementById('status-text').textContent.includes('SRT uploaded');
+        
+        return hasTimeline || hasGeneratedSRT || hasUploadedSRT;
     }
 
     showSubtitleSourceInfo() {
@@ -2091,6 +2291,208 @@ class VideoEditor {
             element.style.textShadow = '2px 2px 4px rgba(0,0,0,0.8)';
         }
     }
+
+    async createVideoWithVoice() {
+        if (!this.currentTaskId) {
+            this.showNotification('Vui lòng upload video và tạo phụ đề trước!', 'error');
+            return;
+        }
+
+        // Get selected source (with fallback for new UI)
+        const selectedSourceElement = document.querySelector('input[name="subtitle-source"]:checked');
+        const selectedSource = selectedSourceElement ? selectedSourceElement.value : 'original';
+        
+        if (selectedSource === 'timeline' && this.subtitleSegments.length === 0) {
+            this.showNotification('Chưa có dữ liệu timeline! Vui lòng load phụ đề lên timeline trước.', 'warning');
+            return;
+        }
+
+        // Show combined progress
+        this.showProgress('combined-progress');
+        this.updateProgressBar('combined-progress', 5);
+        this.updateProgressMessage('Bắt đầu tạo video hoàn chỉnh...');
+        
+        // Disable the button during processing
+        const createBtn = document.getElementById('create-video-with-voice-btn');
+        if (createBtn) {
+            createBtn.disabled = true;
+            createBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i><span>ĐANG XỬ LÝ...</span><small>Vui lòng đợi</small>';
+        }
+        
+        try {
+            console.log(`🎬 Starting combined voice + video creation from source: ${selectedSource}`);
+            
+            const speechSettings = this.getSpeechSettings();
+            const subtitleSettings = this.getSubtitleSettings();
+            const audioSettings = this.getAudioSettings();
+            
+            // Call the new combined API endpoint
+            const response = await fetch(`/api/create_video_with_voice/${this.currentTaskId}`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    // Voice settings
+                    segments: selectedSource === 'timeline' ? this.subtitleSegments : undefined,
+                    voice_speed: speechSettings.rate,
+                    voice_language: speechSettings.language,
+                    voice_type: speechSettings.voice,
+                    use_timeline: selectedSource === 'timeline',
+                    use_original: selectedSource === 'original',
+                    
+                    // Audio mixing settings
+                    audio_settings: audioSettings,
+                    
+                    // Video settings
+                    subtitle_settings: subtitleSettings
+                })
+            });
+
+            const result = await response.json();
+
+            if (response.ok) {
+                const langName = {
+                    'vi': '🇻🇳 Tiếng Việt',
+                    'en': '🇺🇸 English',
+                    'zh': '🇨🇳 中文',
+                    'ja': '🇯🇵 日本語',
+                    'ko': '🇰🇷 한국어',
+                    'th': '🇹🇭 ไทย',
+                    'fr': '🇫🇷 Français',
+                    'es': '🇪🇸 Español',
+                    'de': '🇩🇪 Deutsch'
+                }[speechSettings.language] || speechSettings.language;
+                
+                const speedText = speechSettings.rate !== 1.0 ? ` (${speechSettings.rate}x)` : '';
+                this.showNotification(`🚀 Bắt đầu tạo video hoàn chỉnh với lồng tiếng ${langName}${speedText}!`, 'success');
+                this.updateProgressMessage('Đang tạo lồng tiếng AI...');
+            } else {
+                this.showNotification(result.error || 'Lỗi tạo video với lồng tiếng!', 'error');
+                this.hideProgress('combined-progress');
+                this.resetCreateButton();
+            }
+        } catch (error) {
+            this.showNotification('Lỗi kết nối server! Kiểm tra internet và thử lại.', 'error');
+            console.error('Combined video creation error:', error);
+            this.hideProgress('combined-progress');
+            this.resetCreateButton();
+        }
+    }
+
+    updateProgressMessage(message) {
+        const messageElement = document.getElementById('progress-message');
+        if (messageElement) {
+            messageElement.textContent = message;
+        }
+    }
+
+    resetCreateButton() {
+        const createBtn = document.getElementById('create-video-with-voice-btn');
+        if (createBtn) {
+            createBtn.disabled = false;
+            createBtn.innerHTML = '<i class="fas fa-magic"></i><span>TẠO VIDEO HOÀN CHỈNH</span><small>Lồng tiếng + Phụ đề + Xuất video</small>';
+        }
+    }
+
+    // Debug function to check button state
+    debugButtonState() {
+        console.log('🔍 DEBUG BUTTON STATE:');
+        console.log('Current Task ID:', this.currentTaskId);
+        console.log('Subtitle Segments:', this.subtitleSegments?.length || 0);
+        console.log('Status Text:', document.getElementById('status-text')?.textContent || 'N/A');
+        
+        const hasTask = this.currentTaskId;
+        const hasSubtitles = this.hasSubtitleData();
+        const shouldEnable = hasTask && hasSubtitles;
+        
+        console.log('Has Task:', hasTask);
+        console.log('Has Subtitles:', hasSubtitles);
+        console.log('Should Enable:', shouldEnable);
+        
+        const createBtn = document.getElementById('create-video-with-voice-btn');
+        if (createBtn) {
+            console.log('Button Disabled:', createBtn.disabled);
+            console.log('Button HTML:', createBtn.innerHTML);
+        } else {
+            console.log('❌ Button NOT FOUND!');
+        }
+        
+        return { hasTask, hasSubtitles, shouldEnable };
+    }
+
+    // Audio Control Methods
+    toggleAudioVolumeControls(keepOriginal) {
+        const controls = document.getElementById('audio-volume-controls');
+        if (controls) {
+            if (keepOriginal) {
+                controls.classList.remove('disabled');
+            } else {
+                controls.classList.add('disabled');
+                // Set original volume to 0 when disabled
+                document.getElementById('original-volume').value = 0;
+                this.updateVolumeDisplay('original-volume-value', 0);
+            }
+        }
+    }
+
+    updateVolumeDisplay(elementId, value) {
+        const display = document.getElementById(elementId);
+        if (display) {
+            display.textContent = `${value}%`;
+        }
+    }
+
+    applyAudioPreset(button) {
+        // Remove active class from all presets
+        document.querySelectorAll('.audio-preset').forEach(btn => {
+            btn.classList.remove('active');
+        });
+        
+        // Add active class to clicked button
+        button.classList.add('active');
+        
+        // Get preset values
+        const originalVolume = button.getAttribute('data-original');
+        const voiceVolume = button.getAttribute('data-voice');
+        
+        // Apply values
+        const originalSlider = document.getElementById('original-volume');
+        const voiceSlider = document.getElementById('voice-volume');
+        const keepOriginalCheckbox = document.getElementById('keep-original-audio');
+        
+        if (originalSlider) {
+            originalSlider.value = originalVolume;
+            this.updateVolumeDisplay('original-volume-value', originalVolume);
+        }
+        
+        if (voiceSlider) {
+            voiceSlider.value = voiceVolume;
+            this.updateVolumeDisplay('voice-volume-value', voiceVolume);
+        }
+        
+        // Update checkbox based on original volume
+        if (keepOriginalCheckbox) {
+            const shouldKeep = originalVolume > 0;
+            keepOriginalCheckbox.checked = shouldKeep;
+            this.toggleAudioVolumeControls(shouldKeep);
+        }
+        
+        // Show notification
+        this.showNotification(`Áp dụng cài đặt: ${button.textContent.trim()}`, 'success');
+    }
+
+    getAudioSettings() {
+        const keepOriginal = document.getElementById('keep-original-audio')?.checked || false;
+        const originalVolume = parseInt(document.getElementById('original-volume')?.value || 30);
+        const voiceVolume = parseInt(document.getElementById('voice-volume')?.value || 100);
+        
+        return {
+            keep_original_audio: keepOriginal,
+            original_volume: keepOriginal ? originalVolume : 0,
+            voice_volume: voiceVolume
+        };
+    }
 }
 
 // Initialize VideoEditor when DOM is loaded
@@ -2117,6 +2519,22 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
         window.videoEditor = new VideoEditor();
         console.log('VideoEditor initialized successfully');
+        
+        // Add debug functions to window for easy access
+        window.debugButton = () => window.videoEditor.debugButtonState();
+        window.forceEnableButton = () => {
+            const btn = document.getElementById('create-video-with-voice-btn');
+            if (btn) {
+                btn.disabled = false;
+                console.log('✅ Button force-enabled for testing');
+            }
+        };
+        window.forceUpdateButton = () => window.videoEditor.updateVoiceButtonState();
+        
+        console.log('💡 Debug tips:');
+        console.log('  - debugButton() - Check button state');
+        console.log('  - forceEnableButton() - Force enable for testing');
+        console.log('  - forceUpdateButton() - Force update button state');
         
         // Initialize subtitle preview
         setTimeout(() => {

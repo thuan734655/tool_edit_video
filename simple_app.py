@@ -11,6 +11,8 @@ import subprocess
 import threading
 import uuid
 from werkzeug.utils import secure_filename
+import shutil
+import asyncio
 
 app = Flask(__name__)
 CORS(app)
@@ -60,7 +62,9 @@ def create_srt_content(segments):
     for i, segment in enumerate(segments, 1):
         start_time = format_timestamp(segment['start'])
         end_time = format_timestamp(segment['end'])
-        text = segment['text'].strip()
+        
+        # Use original_text if available (for subtitles), otherwise use cleaned text
+        text = segment.get('original_text', segment['text']).strip()
         
         srt_content += f"{i}\n"
         srt_content += f"{start_time} --> {end_time}\n"
@@ -81,6 +85,63 @@ def extract_audio_simple(video_path, audio_path):
     except subprocess.CalledProcessError as e:
         print(f"FFmpeg error: {e}")
         return False
+
+def clean_text_for_tts(text):
+    """Clean text for TTS - remove timestamps, numbers, and formatting"""
+    import re
+    
+    original_text = text
+    
+    # Remove SRT formatting tags like <i>, <b>, etc.
+    text = re.sub(r'<[^>]*>', '', text)
+    
+    # Remove HTML entities
+    text = text.replace('&nbsp;', ' ').replace('&amp;', '&').replace('&lt;', '<').replace('&gt;', '>')
+    
+    # Remove timestamp patterns like [00:12] or (12:34)
+    text = re.sub(r'\[[0-9:,.\s]*\]', '', text)
+    text = re.sub(r'\([0-9:,.\s]*\)', '', text)
+    
+    # Remove timeline format patterns (e.g., "00:01:30,000")
+    text = re.sub(r'\d{2}:\d{2}:\d{2}[,.]\d{3}', '', text)
+    
+    # Remove "-->", arrows and timeline separators
+    text = re.sub(r'-->', '', text)
+    text = re.sub(r'→', '', text)
+    
+    # AGGRESSIVE: Remove ANY standalone numbers (1, 2, 3, etc.) - especially SRT index
+    text = re.sub(r'\b\d+\b', '', text)  # Remove isolated numbers
+    
+    # Remove standalone numbers at the beginning and end
+    text = re.sub(r'^\s*\d+\s*', '', text)
+    text = re.sub(r'\s*\d+\s*$', '', text)
+    
+    # Remove any remaining number-only lines
+    lines = text.split('\n')
+    cleaned_lines = []
+    for line in lines:
+        line = line.strip()
+        # Skip lines that are only numbers or empty
+        if line and not re.match(r'^\s*\d+\s*$', line):
+            cleaned_lines.append(line)
+    text = ' '.join(cleaned_lines)
+    
+    # Remove multiple spaces and clean up
+    text = re.sub(r'\s+', ' ', text)
+    
+    # Remove extra newlines
+    text = text.replace('\n', ' ').replace('\r', '')
+    
+    # Final cleanup - remove any remaining isolated numbers
+    text = re.sub(r'^\d+\s+', '', text)  # Number at start
+    text = re.sub(r'\s+\d+$', '', text)  # Number at end
+    text = re.sub(r'\s+\d+\s+', ' ', text)  # Number in middle
+    
+    # Debug log for cleaning
+    if original_text != text.strip():
+        print(f"🧹 Text cleaned: '{original_text[:30]}...' → '{text.strip()[:30]}...'")
+    
+    return text.strip()
 
 def parse_srt_content(srt_content):
     """Parse SRT content into segments"""
@@ -113,15 +174,30 @@ def parse_srt_content(srt_content):
                 start_time = srt_time_to_seconds(start_str)
                 end_time = srt_time_to_seconds(end_str)
                 
-                # Parse text
-                text = '\n'.join(lines_in_block[2:])
+                # Parse text and clean it for TTS
+                raw_text = '\n'.join(lines_in_block[2:])
+                cleaned_text = clean_text_for_tts(raw_text)
                 
-                segments.append({
-                    'index': index,
-                    'start': start_time,
-                    'end': end_time,
-                    'text': text.strip()
-                })
+                # EXTRA VALIDATION: Ensure cleaned text is meaningful
+                import re
+                if cleaned_text:
+                    # Remove any remaining standalone numbers
+                    cleaned_text = re.sub(r'^\s*\d+\s*', '', cleaned_text)
+                    cleaned_text = re.sub(r'\s*\d+\s*$', '', cleaned_text)
+                    cleaned_text = cleaned_text.strip()
+                
+                # Only add segment if there's actual meaningful text content
+                if cleaned_text and len(cleaned_text.strip()) >= 3 and not re.match(r'^\s*\d+\s*$', cleaned_text):
+                    segments.append({
+                        'index': index,
+                        'start': start_time,
+                        'end': end_time,
+                        'text': cleaned_text,
+                        'original_text': raw_text.strip()  # Keep original for subtitle display
+                    })
+                    print(f"📝 Segment {index}: '{cleaned_text[:50]}...' (cleaned for TTS)")
+                else:
+                    print(f"⚠️ Skipping segment {index} - empty or invalid text: '{cleaned_text}'")
                 
             except (ValueError, IndexError) as e:
                 print(f"Error parsing SRT block: {e}")
@@ -129,7 +205,7 @@ def parse_srt_content(srt_content):
     
     return segments
 
-def create_tts_audio_simple(text, output_path, language='vi', voice_type='female'):
+def create_tts_audio_simple(text, output_path, language='vi', voice_type='female', speech_rate=1.0):
     """Create TTS audio using Edge TTS - optimized for speed"""
     try:
         import edge_tts
@@ -177,9 +253,17 @@ def create_tts_audio_simple(text, output_path, language='vi', voice_type='female
         
         voice = voice_map.get(language, {}).get(voice_type, 'vi-VN-HoaiMyNeural')
         
+        # Convert speech rate to Edge TTS format
+        if speech_rate >= 1.0:
+            rate_string = f"+{int((speech_rate - 1.0) * 100)}%"
+        else:
+            rate_string = f"-{int((1.0 - speech_rate) * 100)}%"
+        
+        print(f"🎤 TTS Settings: Voice={voice}, Rate={rate_string} (speed={speech_rate}x)")
+        
         async def generate_speech_fast():
-            # Optimized for speed - no extra delays
-            communicate = edge_tts.Communicate(text, voice, rate="+10%")  # Slightly faster speech
+            # Use dynamic speech rate
+            communicate = edge_tts.Communicate(text, voice, rate=rate_string)
             await communicate.save(output_path)
         
         # COMPLETELY avoid asyncio to prevent event loop conflicts in Flask
@@ -197,19 +281,20 @@ def create_tts_audio_simple(text, output_path, language='vi', voice_type='female
                 # Run TTS
                 result = loop.run_until_complete(generate_speech_fast())
                 loop.close()
-                return True
+                return True, None
                 
             except Exception as ex:
-                print(f"❌ TTS thread error: {ex}")
-                return False
+                error_msg = f"TTS thread error: {ex}"
+                print(f"❌ {error_msg}")
+                return False, error_msg
         
         # Always run in separate thread to avoid any event loop conflicts
         with concurrent.futures.ThreadPoolExecutor() as executor:
             future = executor.submit(run_edge_tts_sync)
-            success = future.result(timeout=30)  # 30 second timeout
+            success, error_msg = future.result(timeout=30)  # 30 second timeout
             
             if not success:
-                raise Exception("TTS generation failed in thread")
+                raise Exception(f"TTS generation failed: {error_msg or 'Unknown error'}")
         
         # Verify file was created
         if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
@@ -218,7 +303,9 @@ def create_tts_audio_simple(text, output_path, language='vi', voice_type='female
             raise Exception("TTS file not created or empty")
         
     except Exception as e:
-        print(f"❌ TTS creation error: {e}")
+        error_msg = f"TTS creation error: {e}"
+        print(f"❌ {error_msg}")
+        
         # Fallback to silent audio (very fast)
         try:
             duration = max(0.5, len(text) * 0.08)  # Minimum 0.5s, faster calculation
@@ -226,12 +313,14 @@ def create_tts_audio_simple(text, output_path, language='vi', voice_type='female
                 'ffmpeg', '-f', 'lavfi', '-i', f'anullsrc=duration={duration}',
                 '-ar', '22050', '-ac', '1', output_path, '-y', '-loglevel', 'quiet'
             ]
-            subprocess.run(cmd, check=True, capture_output=True, timeout=10)
+            result = subprocess.run(cmd, check=True, capture_output=True, timeout=10)
+            print(f"⚠️ Using silent audio fallback for: '{text[:30]}...'")
             return True
-        except:
+        except Exception as fallback_error:
+            print(f"❌ Fallback audio creation failed: {fallback_error}")
             return False
 
-def create_tts_from_srt_timeline(task_id, segments, language, voice_type, processing_status):
+def create_tts_from_srt_timeline(task_id, segments, language, voice_type, processing_status, speech_rate=1.0):
     """Create complete TTS audio following SRT timeline - SIMPLIFIED for stability"""
     try:
         print(f"🚀 Creating TTS timeline with {len(segments)} segments (sequential mode for stability)")
@@ -252,14 +341,34 @@ def create_tts_from_srt_timeline(task_id, segments, language, voice_type, proces
                     f"{task_id}_temp_segment_{segment['index']}.wav"
                 )
                 
-                print(f"🗣️ Processing segment {segment['index']}: '{segment['text'][:30]}...'")
+                # Use cleaned text for TTS
+                tts_text = segment['text']  # This is already cleaned by parse_srt_content
+                
+                # EXTRA CLEANING: Remove any remaining numbers that might have sneaked through
+                import re
+                tts_text = re.sub(r'\b\d+\b', '', tts_text)  # Remove any isolated numbers
+                tts_text = re.sub(r'^\s*\d+\s*', '', tts_text)  # Remove numbers at start
+                tts_text = re.sub(r'\s+', ' ', tts_text).strip()  # Clean spaces
+                
+                print(f"🗣️ Processing segment {segment['index']}: '{tts_text[:50]}...' (extra cleaned)")
+                
+                # Validate text before TTS
+                if not tts_text or len(tts_text.strip()) < 3:
+                    print(f"⚠️ Skipping segment {segment['index']} - text too short or empty after cleaning")
+                    continue
+                
+                # Double check: ensure no standalone numbers remain
+                if re.match(r'^\s*\d+\s*$', tts_text):
+                    print(f"⚠️ Skipping segment {segment['index']} - contains only numbers: '{tts_text}'")
+                    continue
                 
                 # Direct TTS creation without async complications
                 success = create_tts_audio_simple(
-                    segment['text'], 
+                    tts_text, 
                     temp_audio_path, 
                     language, 
-                    voice_type
+                    voice_type,
+                    speech_rate
                 )
                 
                 if success and os.path.exists(temp_audio_path):
@@ -319,6 +428,33 @@ def create_timeline_audio_with_ffmpeg(segment_files, output_path, total_duration
         if not segment_files:
             return False
         
+        # Special case: single segment - simplified approach
+        if len(segment_files) == 1:
+            segment = segment_files[0]
+            delay_ms = int(segment['start'] * 1000)
+            
+            # Simple delay and pad approach for single segment
+            cmd = [
+                'ffmpeg',
+                '-i', segment['file'],
+                '-filter_complex', f'[0:a]adelay={delay_ms}|{delay_ms},apad=whole_dur={total_duration}[out]',
+                '-map', '[out]',
+                '-ar', '22050',
+                '-ac', '1',
+                output_path, '-y'
+            ]
+            
+            print(f"🔧 Running single-segment FFmpeg command...")
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            
+            if result.returncode == 0:
+                print(f"✅ Single-segment timeline audio created successfully")
+                return True
+            else:
+                print(f"❌ Single-segment FFmpeg error: {result.stderr}")
+                return False
+        
+        # Multi-segment case: use mixing approach
         # Create silent base audio
         base_audio = os.path.join(os.path.dirname(output_path), 'temp_silence.wav')
         cmd_silence = [
@@ -333,22 +469,21 @@ def create_timeline_audio_with_ffmpeg(segment_files, output_path, total_duration
         
         # Build complex filter for mixing all segments
         inputs = ['-i', base_audio]
-        filter_complex = '[0:a]'
+        filter_parts = []
         
         for i, segment in enumerate(segment_files):
             inputs.extend(['-i', segment['file']])
             # Add delay to position segment at correct time
             delay_ms = int(segment['start'] * 1000)
-            filter_complex += f'[{i+1}:a]adelay={delay_ms}|{delay_ms}[delayed{i}];'
+            filter_parts.append(f'[{i+1}:a]adelay={delay_ms}|{delay_ms}[delayed{i}]')
         
-        # Mix all delayed segments
-        if len(segment_files) == 1:
-            filter_complex += f'[delayed0]amix=inputs=2:duration=longest[out]'
-        else:
-            mix_inputs = '[0:a]'
-            for i in range(len(segment_files)):
-                mix_inputs += f'[delayed{i}]'
-            filter_complex += f'{mix_inputs}amix=inputs={len(segment_files)+1}:duration=longest[out]'
+        # Combine all delayed segments with the base silence
+        mix_inputs = '[0:a]'
+        for i in range(len(segment_files)):
+            mix_inputs += f'[delayed{i}]'
+        
+        # Build complete filter complex
+        filter_complex = ';'.join(filter_parts) + f';{mix_inputs}amix=inputs={len(segment_files)+1}:duration=longest[out]'
         
         # Final FFmpeg command
         cmd = [
@@ -361,7 +496,7 @@ def create_timeline_audio_with_ffmpeg(segment_files, output_path, total_duration
             output_path, '-y'
         ]
         
-        print(f"🔧 Running FFmpeg command to create timeline...")
+        print(f"🔧 Running multi-segment FFmpeg command...")
         result = subprocess.run(cmd, capture_output=True, text=True)
         
         # Cleanup base audio
@@ -369,15 +504,68 @@ def create_timeline_audio_with_ffmpeg(segment_files, output_path, total_duration
             os.remove(base_audio)
         
         if result.returncode == 0:
-            print(f"✅ Timeline audio created successfully")
+            print(f"✅ Multi-segment timeline audio created successfully")
             return True
         else:
-            print(f"❌ FFmpeg error: {result.stderr}")
+            print(f"❌ Multi-segment FFmpeg error: {result.stderr}")
             return False
             
     except Exception as e:
         print(f"❌ Error in timeline audio creation: {e}")
         return False
+
+def check_disk_space(file_size_bytes, upload_folder):
+    """Check if there's enough disk space for the upload"""
+    try:
+        total, used, free = shutil.disk_usage(upload_folder)
+        # Add 20% buffer to required space
+        required_space = file_size_bytes * 1.2
+        
+        if free < required_space:
+            return False, f"Insufficient disk space. Available: {free//1024//1024}MB, Required: {int(required_space//1024//1024)}MB"
+        
+        return True, None
+    except Exception as e:
+        return False, f"Error checking disk space: {e}"
+
+def cleanup_old_files(max_age_hours=24):
+    """Clean up old temporary files to free disk space"""
+    try:
+        import time
+        
+        current_time = time.time()
+        max_age_seconds = max_age_hours * 3600
+        
+        folders_to_clean = [app.config['UPLOAD_FOLDER'], app.config['OUTPUT_FOLDER']]
+        cleaned_count = 0
+        freed_space = 0
+        
+        for folder in folders_to_clean:
+            if not os.path.exists(folder):
+                continue
+                
+            for filename in os.listdir(folder):
+                file_path = os.path.join(folder, filename)
+                try:
+                    if os.path.isfile(file_path):
+                        file_age = current_time - os.path.getctime(file_path)
+                        if file_age > max_age_seconds:
+                            file_size = os.path.getsize(file_path)
+                            os.remove(file_path)
+                            cleaned_count += 1
+                            freed_space += file_size
+                            print(f"🧹 Cleaned old file: {filename}")
+                except Exception as e:
+                    print(f"⚠️ Could not clean {filename}: {e}")
+        
+        if cleaned_count > 0:
+            print(f"✅ Cleanup completed: {cleaned_count} files removed, {freed_space//1024//1024}MB freed")
+        
+        return cleaned_count, freed_space
+        
+    except Exception as e:
+        print(f"❌ Cleanup error: {e}")
+        return 0, 0
 
 @app.route('/')
 def index():
@@ -394,24 +582,43 @@ def upload_video():
         return jsonify({'error': 'No file selected'}), 400
     
     if file and allowed_file(file.filename):
+        # Check file size in memory
+        file.seek(0, 2)  # Seek to end
+        file_size = file.tell()
+        file.seek(0)  # Reset to beginning
+        
+        # Check disk space before saving
+        has_space, error_msg = check_disk_space(file_size, app.config['UPLOAD_FOLDER'])
+        if not has_space:
+            return jsonify({'error': error_msg}), 507  # HTTP 507 Insufficient Storage
+        
         # Generate unique task ID
         task_id = str(uuid.uuid4())
         filename = secure_filename(file.filename)
         file_path = os.path.join(app.config['UPLOAD_FOLDER'], f"{task_id}_{filename}")
-        file.save(file_path)
+        
+        try:
+            file.save(file_path)
+        except OSError as e:
+            if e.errno == 28:  # No space left on device
+                return jsonify({'error': 'No space left on device. Please free up disk space and try again.'}), 507
+            else:
+                return jsonify({'error': f'File save error: {str(e)}'}), 500
         
         # Initialize processing status
         processing_status[task_id] = {
             'status': 'uploaded',
             'progress': 0,
             'file_path': file_path,
-            'filename': filename
+            'filename': filename,
+            'file_size': file_size
         }
         
         return jsonify({
             'task_id': task_id,
             'filename': filename,
-            'message': 'Video uploaded successfully'
+            'message': 'Video uploaded successfully',
+            'file_size': file_size
         })
     
     return jsonify({'error': 'Invalid file type'}), 400
@@ -537,23 +744,37 @@ def generate_voice_from_srt(task_id):
     if task_id not in processing_status:
         return jsonify({'error': 'Task not found'}), 404
     
+    data = request.get_json() or {}
+    voice_speed = data.get('voice_speed', 1.0)
+    voice_language = data.get('voice_language', 'vi')
+    voice_type = data.get('voice_type', 'female')
+    use_original = data.get('use_original', False)
+    use_timeline = data.get('use_timeline', False)
+    timeline_segments = data.get('segments', [])
+
     # Check for available subtitle sources (priority order)
     segments = None
     source_type = None
     
-    # 1. First priority: Use edited timeline from timeline editor
-    if 'edited_timeline' in processing_status[task_id]:
+    # 1. First priority: Use timeline segments from frontend
+    if use_timeline and timeline_segments:
+        segments = timeline_segments
+        source_type = "frontend timeline"
+        print(f"🎯 Using FRONTEND TIMELINE for TTS generation ({len(segments)} segments)")
+    
+    # 2. Second priority: Use edited timeline from timeline editor
+    elif 'edited_timeline' in processing_status[task_id]:
         segments = processing_status[task_id]['edited_timeline']['segments']
         source_type = "edited timeline"
         print(f"🎯 Using EDITED TIMELINE for TTS generation ({len(segments)} segments)")
     
-    # 2. Second priority: Use uploaded SRT
+    # 3. Third priority: Use uploaded SRT
     elif 'uploaded_srt' in processing_status[task_id]:
         segments = processing_status[task_id]['uploaded_srt']['segments']
         source_type = "uploaded SRT"
         print(f"📁 Using uploaded SRT for TTS generation ({len(segments)} segments)")
     
-    # 3. Third priority: Use generated SRT
+    # 4. Fourth priority: Use generated SRT
     elif 'srt_path' in processing_status[task_id]:
         try:
             with open(processing_status[task_id]['srt_path'], 'r', encoding='utf-8') as f:
@@ -567,22 +788,19 @@ def generate_voice_from_srt(task_id):
     if not segments:
         return jsonify({'error': 'No subtitle data available. Please upload SRT or generate subtitles first.'}), 400
     
-    data = request.get_json() or {}
-    voice_speed = data.get('voice_speed', 1.0)
-    voice_language = data.get('voice_language', 'vi')
-    voice_type = data.get('voice_type', 'female')
-    
     def process_tts():
         try:
             processing_status[task_id]['voice_status'] = 'processing'
             processing_status[task_id]['voice_progress'] = 10
+            processing_status[task_id]['status'] = 'processing_voice'
+            processing_status[task_id]['progress'] = 10
             
             print(f"🎤 Generating TTS from {source_type} - {len(segments)} segments")
             print(f"🗣️ Language: {voice_language}, Voice: {voice_type}")
             
             # Create complete audio timeline from segments
             final_audio_path = create_tts_from_srt_timeline(
-                task_id, segments, voice_language, voice_type, processing_status
+                task_id, segments, voice_language, voice_type, processing_status, voice_speed
             )
             
             if final_audio_path:
@@ -590,6 +808,8 @@ def generate_voice_from_srt(task_id):
                 processing_status[task_id].update({
                     'voice_status': 'completed',
                     'voice_progress': 100,
+                    'status': 'voice_completed',
+                    'progress': 100,
                     'voice_path': final_audio_path,
                     'voice_language': voice_language,
                     'voice_type': voice_type,
@@ -600,11 +820,15 @@ def generate_voice_from_srt(task_id):
             else:
                 processing_status[task_id]['voice_status'] = 'error'
                 processing_status[task_id]['voice_error'] = f'Failed to generate TTS from {source_type}'
+                processing_status[task_id]['status'] = 'error'
+                processing_status[task_id]['error'] = f'Failed to generate TTS from {source_type}'
                 print(f"❌ Failed to generate TTS from {source_type}")
             
         except Exception as e:
             processing_status[task_id]['voice_status'] = 'error'
             processing_status[task_id]['voice_error'] = str(e)
+            processing_status[task_id]['status'] = 'error'
+            processing_status[task_id]['error'] = f'TTS generation error: {str(e)}'
             print(f"❌ Error in voice generation: {e}")
     
     # Start processing in background
@@ -688,107 +912,352 @@ def get_status(task_id):
     
     return jsonify(processing_status[task_id])
 
-@app.route('/api/create_final_video/<task_id>', methods=['POST'])
-def create_final_video(task_id):
-    """Create final video with TTS audio and subtitles"""
+@app.route('/api/create_video_with_voice/<task_id>', methods=['POST'])
+def create_video_with_voice(task_id):
+    """Combined function: Generate voice and create final video in one step"""
     if task_id not in processing_status:
         return jsonify({'error': 'Task not found'}), 404
     
-    def process_final_video():
+    data = request.get_json() or {}
+    
+    # Voice settings
+    voice_speed = data.get('voice_speed', 1.0)
+    voice_language = data.get('voice_language', 'vi')
+    voice_type = data.get('voice_type', 'female')
+    use_timeline = data.get('use_timeline', False)
+    use_original = data.get('use_original', False)
+    timeline_segments = data.get('segments', [])
+    
+    # Audio mixing settings
+    audio_settings = data.get('audio_settings', {})
+    keep_original_audio = audio_settings.get('keep_original_audio', True)
+    original_volume = audio_settings.get('original_volume', 30)
+    voice_volume = audio_settings.get('voice_volume', 100)
+    
+    # Video settings
+    subtitle_settings = data.get('subtitle_settings', {})
+    
+    # Determine subtitle source
+    segments = None
+    source_type = None
+    
+    if use_timeline and timeline_segments:
+        segments = timeline_segments
+        source_type = "frontend timeline"
+        print(f"🎯 Using FRONTEND TIMELINE for combined processing ({len(segments)} segments)")
+    elif 'edited_timeline' in processing_status[task_id]:
+        segments = processing_status[task_id]['edited_timeline']['segments']
+        source_type = "edited timeline"
+        print(f"🎯 Using EDITED TIMELINE for combined processing ({len(segments)} segments)")
+    elif 'uploaded_srt' in processing_status[task_id]:
+        segments = processing_status[task_id]['uploaded_srt']['segments']
+        source_type = "uploaded SRT"
+        print(f"📁 Using uploaded SRT for combined processing ({len(segments)} segments)")
+    elif 'srt_path' in processing_status[task_id]:
         try:
-            processing_status[task_id]['final_status'] = 'processing'
-            processing_status[task_id]['final_progress'] = 10
+            with open(processing_status[task_id]['srt_path'], 'r', encoding='utf-8') as f:
+                srt_content = f.read()
+            segments = parse_srt_content(srt_content)
+            source_type = "generated SRT"
+            print(f"🤖 Using generated SRT for combined processing ({len(segments)} segments)")
+        except Exception as e:
+            print(f"❌ Error reading generated SRT: {e}")
+    
+    if not segments:
+        return jsonify({'error': 'No subtitle data available. Please upload SRT or generate subtitles first.'}), 400
+    
+    def process_combined():
+        try:
+            print(f"🚀 Starting combined voice + video creation from {source_type}")
+            
+            # Phase 1: Generate TTS
+            processing_status[task_id].update({
+                'status': 'processing_voice',
+                'progress': 10,
+                'voice_status': 'processing',
+                'voice_progress': 10,
+                'message': f'Tạo lồng tiếng từ {source_type}...'
+            })
+            
+            print(f"🎤 Phase 1: Generating TTS from {source_type} - {len(segments)} segments")
+            print(f"🎵 Speech settings: Speed={voice_speed}x, Language={voice_language}, Voice={voice_type}")
+            
+            final_audio_path = create_tts_from_srt_timeline(
+                task_id, segments, voice_language, voice_type, processing_status, voice_speed
+            )
+            
+            if not final_audio_path:
+                raise Exception(f"Failed to generate TTS from {source_type}")
+            
+            print(f"✅ Phase 1 complete: TTS generated at {final_audio_path}")
+            
+            # Phase 2: Create final video
+            processing_status[task_id].update({
+                'status': 'creating_final_video',
+                'progress': 60,
+                'voice_status': 'completed',
+                'voice_progress': 100,
+                'voice_path': final_audio_path,
+                'voice_language': voice_language,
+                'voice_type': voice_type,
+                'voice_source': source_type,
+                'total_segments': len(segments),
+                'message': 'Tạo video cuối cùng với lồng tiếng...'
+            })
+            
+            print(f"🎬 Phase 2: Creating final video with TTS")
             
             video_path = processing_status[task_id]['file_path']
+            final_video_path = os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}_final_video.mp4")
             
-            # Check for TTS audio
-            voice_path = processing_status[task_id].get('voice_path')
-            if not voice_path or not os.path.exists(voice_path):
-                raise Exception("No TTS audio found. Please generate voice first.")
-            
-            processing_status[task_id]['final_progress'] = 30
-            
-            # Check for SRT subtitles (prioritizing edited timeline)
+            # Determine SRT path for subtitles
             srt_path = None
             subtitle_source = None
             
-            # 1. First priority: Use edited timeline
-            if 'edited_timeline' in processing_status[task_id]:
-                srt_content = processing_status[task_id]['edited_timeline']['content']
-                srt_path = os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}_final_edited_subtitles.srt")
-                with open(srt_path, 'w', encoding='utf-8') as f:
-                    f.write(srt_content)
-                subtitle_source = "edited timeline"
-                print(f"🎯 Using EDITED TIMELINE for final video subtitles")
-            
-            # 2. Second priority: Use edited SRT path
-            elif 'edited_srt_path' in processing_status[task_id]:
-                srt_path = processing_status[task_id]['edited_srt_path']
-                subtitle_source = "edited SRT"
-                print(f"📝 Using edited SRT for final video subtitles")
-            
-            # 3. Third priority: Use generated SRT
+            if 'uploaded_srt' in processing_status[task_id]:
+                # Save uploaded SRT content to a file
+                temp_srt_path = os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}_final_uploaded_subtitles.srt")
+                with open(temp_srt_path, 'w', encoding='utf-8') as f:
+                    f.write(processing_status[task_id]['uploaded_srt']['content'])
+                srt_path = temp_srt_path
+                subtitle_source = "uploaded SRT"
+                print(f"📁 Using uploaded SRT for final video subtitles")
             elif 'srt_path' in processing_status[task_id]:
                 srt_path = processing_status[task_id]['srt_path']
                 subtitle_source = "generated SRT"
                 print(f"🤖 Using generated SRT for final video subtitles")
             
-            # 4. Fourth priority: Use uploaded SRT
-            elif 'uploaded_srt' in processing_status[task_id]:
-                srt_content = processing_status[task_id]['uploaded_srt']['content']
-                srt_path = os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}_final_uploaded_subtitles.srt")
-                with open(srt_path, 'w', encoding='utf-8') as f:
-                    f.write(srt_content)
-                subtitle_source = "uploaded SRT"
-                print(f"📁 Using uploaded SRT for final video subtitles")
+            processing_status[task_id]['progress'] = 80
             
-            processing_status[task_id]['final_progress'] = 50
-            
-            # Create final video with TTS audio and subtitles
-            final_video_path = os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}_final_video.mp4")
+            # Build FFmpeg command with audio mixing
+            print(f"🎵 Audio settings: keep_original={keep_original_audio}, original_vol={original_volume}%, voice_vol={voice_volume}%")
             
             cmd = [
                 'ffmpeg',
-                '-i', video_path,      # Original video
-                '-i', voice_path,      # TTS audio timeline
-                '-map', '0:v',         # Video from first input
-                '-map', '1:a',         # Audio from second input (TTS)
+                '-i', video_path,      # Input 0: Original video
+                '-i', final_audio_path # Input 1: TTS audio timeline
+            ]
+            
+            # Build audio filter based on settings
+            if keep_original_audio and original_volume > 0:
+                # Mix original audio with TTS voice
+                original_vol_filter = original_volume / 100.0
+                voice_vol_filter = voice_volume / 100.0
+                
+                audio_filter = f'[0:a]volume={original_vol_filter}[orig];[1:a]volume={voice_vol_filter}[voice];[orig][voice]amix=inputs=2:duration=longest[audio]'
+                
+                cmd.extend([
+                    '-filter_complex', audio_filter,
+                    '-map', '0:v',    # Video from original
+                    '-map', '[audio]' # Mixed audio
+                ])
+                print(f"🎛️ Audio mixing: Original {original_volume}% + Voice {voice_volume}%")
+            else:
+                # Only use TTS voice
+                voice_vol_filter = voice_volume / 100.0
+                cmd.extend([
+                    '-filter_complex', f'[1:a]volume={voice_vol_filter}[audio]',
+                    '-map', '0:v',    # Video from original
+                    '-map', '[audio]' # TTS audio only
+                ])
+                print(f"🎤 Audio: Voice only at {voice_volume}%")
+            
+            cmd.extend([
                 '-c:v', 'libx264',
                 '-c:a', 'aac',
                 '-preset', 'medium',
                 '-crf', '23'
-            ]
+            ])
             
-            # Add subtitles if available
+            # Add subtitles if available (with proper path escaping)
             if srt_path and os.path.exists(srt_path):
+                # Print debug info
+                print(f"🔍 Original SRT path: {srt_path}")
+                print(f"🔍 SRT file exists: {os.path.exists(srt_path)}")
+                
+                # Use forward slashes for FFmpeg (works on Windows too)
+                escaped_srt_path = srt_path.replace('\\', '/')
+                print(f"🔍 Escaped SRT path: {escaped_srt_path}")
+                
                 cmd.extend([
-                    '-vf', f'subtitles={srt_path}:force_style=\'FontSize=20,PrimaryColour=&Hffffff,OutlineColour=&H000000,Outline=1\''
+                    '-vf', f'subtitles={escaped_srt_path}:force_style=\'FontSize=20,PrimaryColour=&Hffffff,OutlineColour=&H000000,Outline=1\''
                 ])
+                print(f"📝 Added subtitles filter to FFmpeg command")
+            else:
+                print(f"⚠️ Skipping subtitles - SRT path: {srt_path}, exists: {os.path.exists(srt_path) if srt_path else 'N/A'}")
             
             cmd.extend([final_video_path, '-y'])
             
-            processing_status[task_id]['final_progress'] = 70
+            processing_status[task_id]['progress'] = 90
             
-            print(f"🎬 Creating final video: {' '.join(cmd)}")
+            print(f"🎬 Creating final video with command: {' '.join(cmd[:10])}...")
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            
+            if result.returncode == 0:
+                processing_status[task_id].update({
+                    'status': 'final_video_completed',
+                    'progress': 100,
+                    'final_status': 'completed',
+                    'final_progress': 100,
+                    'final_video_path': final_video_path,
+                    'subtitle_source_used': subtitle_source,
+                    'message': f'Video hoàn chỉnh với lồng tiếng {voice_language} đã sẵn sàng!'
+                })
+                print(f"🎉 Combined process complete: {final_video_path}")
+            else:
+                print(f"❌ FFmpeg failed with subtitles, trying without subtitles...")
+                print(f"Error: {result.stderr}")
+                
+                # Fallback: Create video without subtitles (but keep audio mixing)
+                cmd_no_subs = [
+                    'ffmpeg',
+                    '-i', video_path,      # Input 0: Original video
+                    '-i', final_audio_path # Input 1: TTS audio timeline
+                ]
+                
+                # Apply same audio mixing for fallback
+                if keep_original_audio and original_volume > 0:
+                    original_vol_filter = original_volume / 100.0
+                    voice_vol_filter = voice_volume / 100.0
+                    audio_filter = f'[0:a]volume={original_vol_filter}[orig];[1:a]volume={voice_vol_filter}[voice];[orig][voice]amix=inputs=2:duration=longest[audio]'
+                    
+                    cmd_no_subs.extend([
+                        '-filter_complex', audio_filter,
+                        '-map', '0:v',
+                        '-map', '[audio]'
+                    ])
+                else:
+                    voice_vol_filter = voice_volume / 100.0
+                    cmd_no_subs.extend([
+                        '-filter_complex', f'[1:a]volume={voice_vol_filter}[audio]',
+                        '-map', '0:v',
+                        '-map', '[audio]'
+                    ])
+                
+                cmd_no_subs.extend([
+                    '-c:v', 'libx264',
+                    '-c:a', 'aac',
+                    '-preset', 'medium',
+                    '-crf', '23',
+                    final_video_path, '-y'
+                ])
+                
+                print(f"🔄 Retrying without subtitles...")
+                result_no_subs = subprocess.run(cmd_no_subs, capture_output=True, text=True)
+                
+                if result_no_subs.returncode == 0:
+                    processing_status[task_id].update({
+                        'status': 'final_video_completed',
+                        'progress': 100,
+                        'final_status': 'completed',
+                        'final_progress': 100,
+                        'final_video_path': final_video_path,
+                        'subtitle_source_used': None,
+                        'warning': 'Video created without subtitles due to path issue',
+                        'message': f'Video hoàn chỉnh với lồng tiếng {voice_language} (không có phụ đề)'
+                    })
+                    print(f"🎉 Video created without subtitles: {final_video_path}")
+                else:
+                    raise Exception(f"FFmpeg error (no subtitles): {result_no_subs.stderr}")
+                
+        except Exception as e:
+            error_msg = str(e)
+            processing_status[task_id].update({
+                'status': 'error',
+                'error': error_msg,
+                'voice_status': 'error',
+                'voice_error': error_msg,
+                'final_status': 'error',
+                'final_error': error_msg,
+                'message': f'Lỗi: {error_msg}'
+            })
+            print(f"❌ Error in combined processing: {e}")
+    
+    # Start processing in background
+    thread = threading.Thread(target=process_combined)
+    thread.daemon = True
+    thread.start()
+    
+    return jsonify({
+        'message': f'Combined voice + video creation started from {source_type}',
+        'source_type': source_type,
+        'voice_language': voice_language,
+        'voice_type': voice_type,
+        'total_segments': len(segments)
+    })
+
+@app.route('/api/create_final_video/<task_id>', methods=['POST'])
+def create_final_video(task_id):
+    """Create final video (for advanced users - requires voice to be generated first)"""
+    if task_id not in processing_status:
+        return jsonify({'error': 'Task not found'}), 404
+    
+    # Check for TTS audio
+    voice_path = processing_status[task_id].get('voice_path')
+    if not voice_path or not os.path.exists(voice_path):
+        return jsonify({'error': 'No TTS audio found. Please generate voice first or use "Create Video with Voice" button.'}), 400
+    
+    data = request.get_json() or {}
+    subtitle_settings = data.get('subtitle_settings', {})
+    
+    def process_final_video():
+        try:
+            processing_status[task_id]['final_status'] = 'processing'
+            processing_status[task_id]['final_progress'] = 10
+            processing_status[task_id]['status'] = 'creating_final_video'
+            processing_status[task_id]['progress'] = 10
+            
+            video_path = processing_status[task_id]['file_path']
+            final_video_path = os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}_final_video.mp4")
+            
+            # Determine SRT path
+            srt_path = None
+            if 'uploaded_srt' in processing_status[task_id]:
+                temp_srt_path = os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}_final_uploaded_subtitles.srt")
+                with open(temp_srt_path, 'w', encoding='utf-8') as f:
+                    f.write(processing_status[task_id]['uploaded_srt']['content'])
+                srt_path = temp_srt_path
+            elif 'srt_path' in processing_status[task_id]:
+                srt_path = processing_status[task_id]['srt_path']
+            
+            processing_status[task_id]['final_progress'] = 50
+            
+            # FFmpeg command
+            cmd = [
+                'ffmpeg', '-i', video_path, '-i', voice_path,
+                '-map', '0:v', '-map', '1:a',
+                '-c:v', 'libx264', '-c:a', 'aac',
+                '-preset', 'medium', '-crf', '23'
+            ]
+            
+            if srt_path and os.path.exists(srt_path):
+                # Use forward slashes for FFmpeg (works on Windows too)
+                escaped_srt_path = srt_path.replace('\\', '/')
+                print(f"🔍 Advanced mode - SRT path: {escaped_srt_path}")
+                cmd.extend(['-vf', f'subtitles={escaped_srt_path}:force_style=\'FontSize=20,PrimaryColour=&Hffffff,OutlineColour=&H000000,Outline=1\''])
+            
+            cmd.extend([final_video_path, '-y'])
+            
+            processing_status[task_id]['final_progress'] = 80
             result = subprocess.run(cmd, capture_output=True, text=True)
             
             if result.returncode == 0:
                 processing_status[task_id].update({
                     'final_status': 'completed',
                     'final_progress': 100,
-                    'final_video_path': final_video_path,
-                    'subtitle_source_used': subtitle_source
+                    'status': 'final_video_completed',
+                    'progress': 100,
+                    'final_video_path': final_video_path
                 })
-                print(f"🎉 Final video created successfully using {subtitle_source}: {final_video_path}")
             else:
                 raise Exception(f"FFmpeg error: {result.stderr}")
                 
         except Exception as e:
             processing_status[task_id]['final_status'] = 'error'
             processing_status[task_id]['final_error'] = str(e)
-            print(f"❌ Error creating final video: {e}")
+            processing_status[task_id]['status'] = 'error'
+            processing_status[task_id]['error'] = str(e)
     
-    # Start processing in background
     thread = threading.Thread(target=process_final_video)
     thread.daemon = True
     thread.start()
@@ -845,18 +1314,55 @@ def gpu_status():
     
     return jsonify(gpu_info)
 
+@app.route('/api/cleanup', methods=['POST'])
+def manual_cleanup():
+    """Manual cleanup endpoint"""
+    try:
+        cleaned_count, freed_space = cleanup_old_files(max_age_hours=1)  # Clean files older than 1 hour
+        
+        return jsonify({
+            'success': True,
+            'cleaned_files': cleaned_count,
+            'freed_space_mb': freed_space // 1024 // 1024,
+            'message': f'Cleaned {cleaned_count} files, freed {freed_space//1024//1024}MB'
+        })
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'error': str(e)
+        }), 500
+
 if __name__ == '__main__':
     print("Starting AI Video Editor with Real TTS...")
+    
+    # Automatic cleanup on startup
+    print("🧹 Cleaning up old files on startup...")
+    cleaned_count, freed_space = cleanup_old_files(max_age_hours=6)  # Clean files older than 6 hours
+    if cleaned_count > 0:
+        print(f"✅ Startup cleanup: {cleaned_count} files removed, {freed_space//1024//1024}MB freed")
+    
+    # Check available disk space
+    try:
+        total, used, free = shutil.disk_usage(app.config['UPLOAD_FOLDER'])
+        free_gb = free // 1024 // 1024 // 1024
+        print(f"💾 Available disk space: {free_gb}GB")
+        
+        if free_gb < 1:  # Less than 1GB
+            print("⚠️ WARNING: Low disk space! Consider cleaning up files.")
+    except Exception as e:
+        print(f"⚠️ Could not check disk space: {e}")
     
     # Check TTS availability
     try:
         import edge_tts
         print("✅ TTS: Edge TTS Available (Supports 50+ languages)")
     except ImportError:
-        print("⚠️  TTS: Edge TTS not available, fallback to silent audio")
+        print("❌ TTS: Edge TTS not available - install with: pip install edge-tts")
     
-    # Check if CUDA is available
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    print(f"🚀 Device: {device}")
+    # Check GPU
+    if torch.cuda.is_available():
+        print(f"🚀 Device: cuda")
+    else:
+        print("🚀 Device: cpu")
     
     app.run(host='0.0.0.0', port=5000, debug=True) 
