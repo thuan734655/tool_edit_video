@@ -262,11 +262,35 @@ body {
     font-weight: 500;
 }
 
+/* Progress message styling for detailed voice generation info */
 .progress-message {
-    margin-top: 8px;
-    font-size: 13px;
-    color: #00d4ff;
+    text-align: center;
+    margin-top: 10px;
+    font-size: 14px;
+    line-height: 1.4;
+    white-space: pre-line; /* Allow line breaks */
+    color: #333;
+    padding: 8px;
+    background: rgba(0, 123, 255, 0.1);
+    border-radius: 4px;
+    border-left: 4px solid #007bff;
+}
+
+.progress-message.voice-progress {
+    background: rgba(40, 167, 69, 0.1);
+    border-left-color: #28a745;
+}
+
+.progress-message .dialogue-text {
     font-style: italic;
+    color: #6c757d;
+    font-size: 13px;
+}
+
+.progress-message .timing-info {
+    font-family: monospace;
+    color: #495057;
+    font-size: 12px;
 }
 
 /* Progress */

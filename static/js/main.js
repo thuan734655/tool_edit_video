@@ -9,6 +9,7 @@ class VideoEditor {
         this.isDragging = false;
         this.isResizing = false;
         this.snapToGrid = false;
+        this.taskCompleted = false; // Flag to reduce polling for completed tasks
         this.initializeEventListeners();
         this.checkGPUStatus();
         this.startStatusPolling();
@@ -183,6 +184,19 @@ class VideoEditor {
             this.updateSpeechRateDisplay(e.target.value);
         });
 
+        // Voice volume control
+        this.addEventListenerSafely('voice-volume', 'input', (e) => {
+            this.updateVoiceVolumeDisplay(e.target.value);
+        });
+
+        // Initialize voice volume display
+        setTimeout(() => {
+            const volumeSlider = document.getElementById('voice-volume');
+            if (volumeSlider) {
+                this.updateVoiceVolumeDisplay(volumeSlider.value);
+            }
+        }, 100);
+
         // Audio controls
         this.addEventListenerSafely('keep-original-audio', 'change', (e) => {
             this.toggleAudioVolumeControls(e.target.checked);
@@ -297,6 +311,7 @@ class VideoEditor {
             if (response.ok) {
                 this.currentTaskId = result.task_id;
                 this.currentVideoFile = file;
+                this.taskCompleted = false; // Reset completion flag for new task
                 this.setupVideoPreview(file);
                 this.updateProjectName(result.filename);
                 this.enableProcessingButtons();
@@ -451,9 +466,10 @@ class VideoEditor {
                 },
                 body: JSON.stringify({
                     segments: this.subtitleSegments, // Pass timeline segments
-                    voice_speed: speechSettings.rate,
-                    voice_language: speechSettings.language,
+                    speech_rate: speechSettings.rate,
+                    language: speechSettings.language,
                     voice_type: speechSettings.voice,
+                    voice_volume: speechSettings.volume,  // FIXED: Added missing voice_volume
                     use_timeline: true // Flag to indicate using timeline data
                 })
             });
@@ -504,9 +520,10 @@ class VideoEditor {
                     'Content-Type': 'application/json'
                 },
                 body: JSON.stringify({
-                    voice_speed: speechSettings.rate,
-                    voice_language: speechSettings.language,
+                    speech_rate: speechSettings.rate,
+                    language: speechSettings.language,
                     voice_type: speechSettings.voice,
+                    voice_volume: speechSettings.volume,  // FIXED: Added missing voice_volume
                     use_original: true // Use original SRT file
                 })
             });
@@ -893,26 +910,37 @@ class VideoEditor {
                     const statusElem = document.getElementById('status-text');
                     const currentStatusText = statusElem ? statusElem.textContent : '';
                     
+                    // Very slow polling for completed tasks to prevent API spam
+                    if (this.taskCompleted) {
+                        pollInterval = 30000; // 30 seconds for completed tasks
+                        console.log('⏰ Task completed - slow polling (30s)');
+                    }
                     // Fast polling during active processing
-                    if (currentStatusText.includes('Đang') || currentStatusText.includes('processing')) {
-                        pollInterval = 4000; // 4 seconds during active work
-                    } else {
+                    else if (currentStatusText.includes('Đang') || currentStatusText.includes('processing') || currentStatusText.includes('TẠO') || currentStatusText.includes('GHÉP')) {
+                        pollInterval = 3000; // 3 seconds during active work
+                        console.log('⚡ Active processing - fast polling (3s)');
+                    } 
+                    // Medium polling when ready/idle
+                    else {
                         pollInterval = 8000; // 8 seconds when idle
+                        console.log('⏳ Idle state - medium polling (8s)');
                     }
                     
                 } catch (error) {
                     consecutiveErrorCount++;
                     // Exponential backoff on errors
                     pollInterval = Math.min(30000, 5000 * Math.pow(2, consecutiveErrorCount));
+                    console.warn(`❌ Polling error - backoff to ${pollInterval}ms`, error);
                 }
             } else {
                 consecutiveNoTaskCount++;
                 // Very slow polling when no task
                 if (consecutiveNoTaskCount > 3) {
-                    pollInterval = 20000; // 20 seconds when no task for a while
+                    pollInterval = 60000; // 60 seconds when no task for a while
                 } else {
-                    pollInterval = 10000; // 10 seconds initially
+                    pollInterval = 15000; // 15 seconds initially
                 }
+                console.log(`💤 No task - slow polling (${pollInterval/1000}s)`);
             }
             
             // Schedule next poll
@@ -945,7 +973,7 @@ class VideoEditor {
         const voiceProgress = status.voice_progress || 0;
 
         // Update status text
-        this.updateStatus(status.message || currentStatus);
+        this.updateStatus(status.current_step || currentStatus);
 
         // Handle different statuses
         switch (currentStatus) {
@@ -953,13 +981,13 @@ class VideoEditor {
                 this.enableProcessingButtons();
                 break;
 
-            case 'processing':
+            case 'processing_subtitles':
                 this.showProgress('subtitle-progress');
                 this.updateProgressBar('subtitle-progress', progress);
                 document.getElementById('generate-subtitles-btn').disabled = true;
                 break;
 
-            case 'completed':
+            case 'subtitles_completed':
                 this.hideProgress('subtitle-progress');
                 document.getElementById('generate-subtitles-btn').disabled = false;
                 
@@ -980,7 +1008,13 @@ class VideoEditor {
                 this.showProgress('combined-progress');
                 this.updateProgressBar('voice-progress', voiceProgress > 0 ? voiceProgress : progress);
                 this.updateProgressBar('combined-progress', voiceProgress > 0 ? voiceProgress : progress);
-                this.updateProgressMessage('Đang tạo lồng tiếng AI...');
+                
+                // Enhanced progress message with dialogue info
+                let progressMsg = status.current_step || 'Đang tạo lồng tiếng AI...';
+                if (status.current_dialogue && status.current_timing) {
+                    progressMsg += `\n📝 "${status.current_dialogue}"\n⏰ ${status.current_timing}`;
+                }
+                this.updateProgressMessage(progressMsg);
                 
                 const createBtn = document.getElementById('create-video-with-voice-btn');
                 if (createBtn) {
@@ -990,6 +1024,58 @@ class VideoEditor {
                 
                 const generateVoiceBtn = document.getElementById('generate-voice-btn');
                 if (generateVoiceBtn) generateVoiceBtn.disabled = true;
+                break;
+
+            case 'processing_combined':
+                // Handle combined video processing
+                this.showProgress('voice-progress');
+                this.showProgress('combined-progress');
+                this.updateProgressBar('voice-progress', progress);
+                this.updateProgressBar('combined-progress', progress);
+                
+                // Enhanced progress message with dialogue info for voice generation phase
+                let combinedMsg = status.current_step || 'Đang xử lý video và lồng tiếng...';
+                if (status.current_dialogue && status.current_timing && progress < 70) {
+                    // Show dialogue info during voice generation phase
+                    combinedMsg += `\n📝 "${status.current_dialogue}"\n⏰ ${status.current_timing}`;
+                }
+                this.updateProgressMessage(combinedMsg);
+                
+                const createBtn3 = document.getElementById('create-video-with-voice-btn');
+                if (createBtn3) {
+                    createBtn3.disabled = true;
+                    if (progress < 50) {
+                        createBtn3.innerHTML = '<i class="fas fa-spinner fa-spin"></i><span>TẠO LỒNG TIẾNG...</span><small>Đang xử lý</small>';
+                    } else {
+                        createBtn3.innerHTML = '<i class="fas fa-spinner fa-spin"></i><span>GHÉP VIDEO...</span><small>Sắp hoàn thành</small>';
+                    }
+                }
+                break;
+
+            case 'completed':
+                // Handle completed combined video with voice
+                this.hideProgress('voice-progress');
+                this.hideProgress('combined-progress');
+                this.hideProgress('final-progress');
+                
+                // Reset button and show success
+                this.resetCreateButton();
+                this.showNotification('🎉 Video hoàn chỉnh với lồng tiếng đã được tạo thành công!', 'success');
+                this.updateStatus('Video hoàn chỉnh đã sẵn sàng để tải về!');
+                
+                // Enable export button
+                const exportBtn = document.getElementById('export-btn');
+                if (exportBtn) {
+                    exportBtn.disabled = false;
+                    exportBtn.classList.add('btn-success');
+                    exportBtn.innerHTML = '<i class="fas fa-download"></i> TẢI VỀ VIDEO';
+                }
+                
+                // STOP POLLING for completed tasks to prevent API spam
+                if (status.final_video_path) {
+                    console.log('✅ Task completed with final video, stopping frequent polling');
+                    this.taskCompleted = true; // Flag to reduce polling frequency
+                }
                 break;
 
             case 'voice_completed':
@@ -1030,11 +1116,11 @@ class VideoEditor {
                 this.updateStatus('Video hoàn chỉnh đã sẵn sàng để tải về!');
                 
                 // Enable export button
-                const exportBtn = document.getElementById('export-btn');
-                if (exportBtn) {
-                    exportBtn.disabled = false;
-                    exportBtn.classList.add('btn-success');
-                    exportBtn.innerHTML = '<i class="fas fa-download"></i> TẢI VỀ VIDEO';
+                const exportBtn2 = document.getElementById('export-btn');
+                if (exportBtn2) {
+                    exportBtn2.disabled = false;
+                    exportBtn2.classList.add('btn-success');
+                    exportBtn2.innerHTML = '<i class="fas fa-download"></i> TẢI VỀ VIDEO';
                 }
                 break;
 
@@ -1998,7 +2084,21 @@ class VideoEditor {
     updateSpeechRateDisplay(rate) {
         const display = document.getElementById('speech-rate-value');
         if (display) {
-            display.textContent = `${parseFloat(rate).toFixed(1)}x`;
+            display.textContent = `${rate}x`;
+        }
+    }
+
+    updateVoiceVolumeDisplay(volume) {
+        const display = document.getElementById('voice-volume-value');
+        if (display) {
+            const volumeText = volume == 50 ? `${volume}x (EXTREME)` : 
+                              volume >= 40 ? `${volume}x (Siêu to)` :
+                              volume >= 30 ? `${volume}x (Rất to)` :
+                              volume >= 20 ? `${volume}x (To)` :
+                              volume >= 15 ? `${volume}x (Vừa)` :
+                              volume >= 10 ? `${volume}x (Nhỏ)` :
+                              `${volume}x (Rất nhỏ)`;
+            display.textContent = volumeText;
         }
     }
 
@@ -2069,10 +2169,16 @@ class VideoEditor {
     }
 
     getSpeechSettings() {
+        const language = document.getElementById('voice-language').value;
+        const voice = document.getElementById('voice-type').value;
+        const rate = parseFloat(document.getElementById('speech-rate').value);
+        const volume = parseInt(document.getElementById('voice-volume').value);
+        
         return {
-            rate: parseFloat(document.getElementById('speech-rate')?.value) || 1.0,
-            language: document.getElementById('voice-language')?.value || 'vi',
-            voice: document.getElementById('voice-type')?.value || 'female'
+            language: language,
+            voice: voice,
+            rate: rate,
+            volume: volume
         };
     }
 
@@ -2333,11 +2439,12 @@ class VideoEditor {
                     'Content-Type': 'application/json'
                 },
                 body: JSON.stringify({
-                    // Voice settings
+                    // Voice settings - FIXED parameter names to match backend
                     segments: selectedSource === 'timeline' ? this.subtitleSegments : undefined,
-                    voice_speed: speechSettings.rate,
-                    voice_language: speechSettings.language,
+                    speech_rate: speechSettings.rate,
+                    language: speechSettings.language,
                     voice_type: speechSettings.voice,
+                    voice_volume: speechSettings.volume,  // FIXED: Added missing voice_volume
                     use_timeline: selectedSource === 'timeline',
                     use_original: selectedSource === 'original',
                     
