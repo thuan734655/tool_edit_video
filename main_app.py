@@ -801,40 +801,67 @@ def combine_video_audio_subtitles(video_path, audio_path, srt_path, output_path,
             # Step 3: Add subtitles using FIXED method
             logger.info("Step 2: Adding subtitles using ASS conversion...")
             
-            # Convert SRT to ASS format (more reliable with paths)
-            ass_path = srt_path.replace('.srt', '.ass')
-            srt_to_ass_cmd = ['ffmpeg', '-i', srt_path, ass_path, '-y']
-            subprocess.run(srt_to_ass_cmd, capture_output=True)
+            # FIXED: Use relative path for subtitles to avoid Windows path issues
+            # Copy SRT to working directory với relative path
+            working_srt = 'temp_subtitles.srt'
+            working_ass = 'temp_subtitles.ass'
             
-            if os.path.exists(ass_path):
-                # Use ASS filter which is more reliable with paths
+            # Copy SRT to working directory
+            import shutil
+            shutil.copy2(srt_path, working_srt)
+            
+            # Convert SRT to ASS trong working directory
+            srt_to_ass_cmd = ['ffmpeg', '-i', working_srt, working_ass, '-y']
+            ass_result = subprocess.run(srt_to_ass_cmd, capture_output=True, text=True)
+            
+            subtitle_success = False
+            
+            if ass_result.returncode == 0 and os.path.exists(working_ass):
+                # Try ASS filter với relative path
                 subtitle_cmd = [
                     'ffmpeg', '-i', temp_video_audio,
-                    '-vf', f'ass={ass_path}',
+                    '-vf', f'ass={working_ass}',
                     '-c:a', 'copy',
                     output_path, '-y'
                 ]
                 result = subprocess.run(subtitle_cmd, capture_output=True, text=True, timeout=300)
+                subtitle_success = result.returncode == 0
                 
-                if result.returncode == 0:
-                    success = True
-                    logger.info("✅ Subtitles added using ASS format")
+                if subtitle_success:
+                    logger.info("✅ Subtitles added using ASS format (relative path)")
                 else:
-                    logger.warning("ASS subtitles failed, creating video without subtitles")
-                    # Fallback: just copy the video with audio
-                    subprocess.run(['ffmpeg', '-i', temp_video_audio, '-c', 'copy', output_path, '-y'], 
-                                 capture_output=True)
-                    success = True
+                    logger.warning(f"ASS filter failed: {result.stderr}")
+            
+            # FALLBACK: Try direct SRT với relative path
+            if not subtitle_success and os.path.exists(working_srt):
+                logger.info("🔄 Fallback: Trying direct SRT filter...")
+                subtitle_cmd = [
+                    'ffmpeg', '-i', temp_video_audio,
+                    '-vf', f'subtitles={working_srt}',
+                    '-c:a', 'copy',
+                    output_path, '-y'
+                ]
+                result = subprocess.run(subtitle_cmd, capture_output=True, text=True, timeout=300)
+                subtitle_success = result.returncode == 0
                 
-                # Cleanup ASS file
-                if os.path.exists(ass_path):
-                    os.remove(ass_path)
-            else:
-                # Fallback: Skip subtitles and just use video+audio
-                logger.warning("Could not process subtitles, creating video with audio only")
+                if subtitle_success:
+                    logger.info("✅ Subtitles added using SRT format (relative path)")
+                else:
+                    logger.warning(f"SRT filter failed: {result.stderr}")
+            
+            # Final fallback: Video without subtitles
+            if not subtitle_success:
+                logger.warning("All subtitle methods failed, creating video without subtitles")
                 subprocess.run(['ffmpeg', '-i', temp_video_audio, '-c', 'copy', output_path, '-y'], 
                              capture_output=True)
                 success = True
+            else:
+                success = True
+            
+            # Cleanup working files
+            for temp_file in [working_srt, working_ass]:
+                if os.path.exists(temp_file):
+                    os.remove(temp_file)
             
             # Cleanup temp file
             if os.path.exists(temp_video_audio):
@@ -874,27 +901,60 @@ def combine_video_audio_subtitles(video_path, audio_path, srt_path, output_path,
             
         elif srt_path:
             # Case 3: Video + Subtitles only (no audio)
-            logger.info("🎯 Strategy: Subtitles only using ASS conversion")
+            logger.info("🎯 Strategy: Subtitles only using relative path")
             
-            # Convert SRT to ASS and use ASS filter
-            ass_path = srt_path.replace('.srt', '.ass')
-            subprocess.run(['ffmpeg', '-i', srt_path, ass_path, '-y'], capture_output=True)
+            # Copy SRT to working directory với relative path
+            working_srt = 'temp_subtitles.srt'
+            working_ass = 'temp_subtitles.ass'
             
-            if os.path.exists(ass_path):
+            import shutil
+            shutil.copy2(srt_path, working_srt)
+            
+            # Try ASS first
+            ass_result = subprocess.run(['ffmpeg', '-i', working_srt, working_ass, '-y'], capture_output=True)
+            subtitle_success = False
+            
+            if ass_result.returncode == 0 and os.path.exists(working_ass):
                 cmd = [
                     'ffmpeg', '-i', video_path,
-                    '-vf', f'ass={ass_path}',
+                    '-vf', f'ass={working_ass}',
                     '-c:a', 'copy',
                     output_path, '-y'
                 ]
                 result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-                success = result.returncode == 0
-                os.remove(ass_path)
-            else:
-                # Fallback: just copy video
+                subtitle_success = result.returncode == 0
+                
+                if subtitle_success:
+                    logger.info("✅ Subtitles added using ASS format")
+            
+            # Fallback: Try direct SRT
+            if not subtitle_success:
+                logger.info("🔄 Fallback: Trying direct SRT...")
+                cmd = [
+                    'ffmpeg', '-i', video_path,
+                    '-vf', f'subtitles={working_srt}',
+                    '-c:a', 'copy',
+                    output_path, '-y'
+                ]
+                result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+                subtitle_success = result.returncode == 0
+                
+                if subtitle_success:
+                    logger.info("✅ Subtitles added using SRT format")
+            
+            # Final fallback: just copy video
+            if not subtitle_success:
+                logger.warning("Subtitle processing failed, copying video without subtitles")
                 cmd = ['ffmpeg', '-i', video_path, '-c', 'copy', output_path, '-y']
                 result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
                 success = True
+            else:
+                success = True
+            
+            # Cleanup working files
+            for temp_file in [working_srt, working_ass]:
+                if os.path.exists(temp_file):
+                    os.remove(temp_file)
                 
         else:
             # Case 4: Video only
