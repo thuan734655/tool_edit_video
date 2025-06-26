@@ -1035,6 +1035,14 @@ class VideoEditor {
     async pollStatus() {
         try {
             const response = await fetch(`/api/status/${this.currentTaskId}`);
+            
+            if (response.status === 404) {
+                // Server has restarted and lost task data
+                console.warn('⚠️ Task not found - server may have restarted');
+                this.handleServerRestart();
+                return;
+            }
+            
             const status = await response.json();
 
             if (response.ok) {
@@ -1046,6 +1054,39 @@ class VideoEditor {
             console.error('Status polling error:', error);
             // Don't show notifications for polling errors to avoid spam
         }
+    }
+
+    handleServerRestart() {
+        console.log('🔄 Handling server restart...');
+        
+        // Stop polling
+        if (this.statusInterval) {
+            clearInterval(this.statusInterval);
+            this.statusInterval = null;
+        }
+        
+        // Hide all progress bars
+        this.hideProgress('subtitle-progress');
+        this.hideProgress('voice-progress');
+        this.hideProgress('final-progress');
+        this.hideProgress('combined-progress');
+        
+        // Reset create button if stuck
+        this.resetCreateButton();
+        
+        // Update status
+        this.updateStatus('⚠️ Server đã khởi động lại. Vui lòng upload video mới.');
+        
+        // Show notification
+        this.showNotification('🔄 Server đã khởi động lại. Vui lòng upload video mới để tiếp tục.', 'info');
+        
+        // Clear current task
+        this.currentTaskId = null;
+        this.currentVideoFile = null;
+        this.taskCompleted = false;
+        
+        // Reset UI state
+        this.enableProcessingButtons();
     }
 
     updateProcessingStatus(status) {
@@ -2940,7 +2981,7 @@ class VideoEditor {
         
         // Reset effects settings
         document.getElementById('overlay-border-radius').value = 0;
-        document.getElementById('overlay-blur').value = 0;
+        document.getElementById('overlay-blur').value = 14;
         document.getElementById('overlay-border-width').value = 0;
         document.getElementById('overlay-border-color').value = '#ffffff';
         document.getElementById('overlay-border-color-preset').value = '#ffffff';
@@ -2957,7 +2998,7 @@ class VideoEditor {
         this.updateOverlayHeightDisplay(60);
         this.updateOverlayOpacityDisplay(0.9);
         this.updateOverlayBorderRadiusDisplay(0);
-        this.updateOverlayBlurDisplay(0);
+        this.updateOverlayBlurDisplay(14);
         this.updateOverlayBorderWidthDisplay(0);
         this.updateOverlayShadowBlurDisplay(5);
         this.toggleOverlayShadowParams(false);

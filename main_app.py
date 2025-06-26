@@ -1709,8 +1709,8 @@ def generate_voice(task_id):
     language = data.get('language', 'vi')
     voice_type = data.get('voice_type', 'female')
     voice_id = data.get('voice_id')  # NEW: Specific voice ID from frontend
-    speech_rate = data.get('speech_rate', 1.0)
-    voice_volume = data.get('voice_volume', 50.0)  # Default voice volume 50%
+    speech_rate = data.get('speech_rate', 1.5)
+    voice_volume = data.get('voice_volume', 83.0)  # Default voice volume 83%
     segments = data.get('segments', [])
     
     if not segments and 'segments' not in processing_tasks[task_id]:
@@ -1955,8 +1955,8 @@ def create_video_with_voice(task_id):
         language = data.get('language', 'vi')
         voice_type = data.get('voice_type', 'female')
         voice_id = data.get('voice_id')  # NEW: Specific voice ID from frontend
-        speech_rate = data.get('speech_rate', 1.0)
-        voice_volume = data.get('voice_volume', 50.0)  # Get voice volume once
+        speech_rate = data.get('speech_rate', 1.5)
+        voice_volume = data.get('voice_volume', 83.0)  # Get voice volume once
         
         # Video creation settings
         include_subtitles = data.get('include_subtitles', True)
@@ -2107,7 +2107,7 @@ def create_final_video(task_id):
             })
             
             # Get voice volume
-            voice_volume = data.get('voice_volume', 50.0)
+            voice_volume = data.get('voice_volume', 83.0)
             
             # Combine everything with overlay support
             success = combine_video_audio_subtitles_with_overlay(
