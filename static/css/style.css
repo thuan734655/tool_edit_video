@@ -1531,6 +1531,7 @@ body::-webkit-scrollbar-thumb:hover {
     pointer-events: none;
 }
 
+/* Subtitle Customization */
 .subtitle-customization {
     display: flex;
     flex-direction: column;
@@ -1816,4 +1817,232 @@ body::-webkit-scrollbar-thumb:hover {
         font-size: 10px;
         padding: 3px 6px;
     }
+}
+
+/* Overlay Bar Controls */
+.overlay-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 15px;
+}
+
+.overlay-enable {
+    padding: 10px;
+    border: 1px solid #404040;
+    border-radius: 5px;
+    background: #2a2a2a;
+}
+
+.overlay-settings {
+    padding: 15px;
+    border: 1px solid #404040;
+    border-radius: 5px;
+    background: #2a2a2a;
+    animation: slideDown 0.3s ease;
+}
+
+@keyframes slideDown {
+    from {
+        opacity: 0;
+        transform: translateY(-10px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.overlay-dimension-settings,
+.overlay-appearance-settings,
+.overlay-position-settings,
+.overlay-offset-settings {
+    margin-bottom: 15px;
+}
+
+.overlay-dimension-settings label,
+.overlay-appearance-settings label,
+.overlay-position-settings label,
+.overlay-offset-settings label {
+    display: block;
+    margin-bottom: 8px;
+    color: #cccccc;
+    font-weight: 500;
+}
+
+.dimension-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.dimension-group {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.dimension-group label {
+    font-size: 12px;
+    color: #999;
+    margin-bottom: 3px;
+}
+
+.overlay-position-settings select,
+.overlay-offset-settings input[type="number"] {
+    width: 100%;
+    padding: 8px;
+    border: 1px solid #404040;
+    border-radius: 4px;
+    background: #1a1a1a;
+    color: #cccccc;
+    font-size: 14px;
+}
+
+.overlay-offset-settings input[type="number"] {
+    text-align: center;
+}
+
+/* Overlay Preview Box */
+.overlay-preview {
+    margin-top: 15px;
+    padding: 15px;
+    border: 1px solid #404040;
+    border-radius: 5px;
+    background: #2a2a2a;
+}
+
+.overlay-preview h4 {
+    margin-bottom: 10px;
+    color: #00d4ff;
+    font-size: 14px;
+}
+
+.preview-overlay-box {
+    position: relative;
+    width: 100%;
+    max-width: 300px;
+    margin: 0 auto;
+}
+
+.video-preview-mock {
+    position: relative;
+    width: 100%;
+    height: 180px;
+    background: linear-gradient(135deg, #333, #555);
+    border: 2px solid #666;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+
+.video-content-mock {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    color: #999;
+    z-index: 1;
+}
+
+.video-content-mock i {
+    font-size: 48px;
+    margin-bottom: 8px;
+}
+
+.overlay-bar-preview {
+    position: absolute;
+    left: 0;
+    right: 0;
+    background: #000000;
+    color: #ffffff;
+    text-align: center;
+    font-size: 12px;
+    font-weight: bold;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: all 0.3s ease;
+    opacity: 0.8;
+    /* Default position: top */
+    top: 0;
+    height: 60px;
+    width: 100%;
+}
+
+.overlay-bar-preview.middle {
+    top: 50%;
+    transform: translateY(-50%);
+}
+
+.overlay-bar-preview.bottom {
+    top: auto;
+    bottom: 0;
+}
+
+/* Overlay Actions */
+.overlay-actions {
+    display: flex;
+    gap: 10px;
+    margin-top: 15px;
+}
+
+.overlay-actions .btn {
+    flex: 1;
+}
+
+/* Enhanced Color Control for Overlay */
+.overlay-appearance-settings .color-control {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+}
+
+.overlay-appearance-settings .color-control input[type="color"] {
+    width: 40px;
+    height: 32px;
+    border: none;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+.overlay-appearance-settings .color-control select {
+    flex: 1;
+    padding: 6px;
+    border: 1px solid #404040;
+    border-radius: 4px;
+    background: #1a1a1a;
+    color: #cccccc;
+}
+
+/* Responsive Overlay Controls */
+@media (max-width: 768px) {
+    .dimension-controls {
+        gap: 8px;
+    }
+    
+    .overlay-actions {
+        flex-direction: column;
+    }
+    
+    .video-preview-mock {
+        height: 120px;
+    }
+    
+    .overlay-bar-preview {
+        font-size: 10px;
+        height: 40px;
+    }
+}
+
+/* Animation for overlay toggle */
+.overlay-settings.show {
+    display: block;
+    animation: slideDown 0.3s ease;
+}
+
+.overlay-preview-section.show {
+    display: block;
+    animation: slideDown 0.3s ease;
 } 

@@ -211,8 +211,8 @@
                                     <div class="voice-settings">
                                         <label for="voice-volume">Âm lượng lồng tiếng:</label>
                                         <div class="volume-control">
-                                            <input type="range" id="voice-volume" min="1" max="50" value="50" step="1">
-                                            <span id="voice-volume-value">50x (EXTREME)</span>
+                                            <input type="range" id="voice-volume" min="1" max="100" value="50" step="1">
+                                            <span id="voice-volume-value">50%</span>
                                         </div>
                                         <small>Điều chỉnh để nghe rõ câu thoại tiếng Việt</small>
                                     </div>
@@ -357,6 +357,112 @@
                             <i class="fas fa-magic"></i>
                             Áp dụng cho tất cả
                         </button>
+                    </div>
+                </div>
+
+                <div class="tool-section">
+                    <h3><i class="fas fa-layer-group"></i> Thanh overlay tùy chỉnh</h3>
+                    <div class="overlay-controls">
+                        <div class="overlay-enable">
+                            <label class="checkbox-label">
+                                <input type="checkbox" id="enable-overlay-bar">
+                                <span class="checkmark"></span>
+                                Bật thanh overlay
+                            </label>
+                            <small style="display: block; margin-top: 5px; color: #666;">
+                                Tạo thanh ngang đè lên video (watermark, branding)
+                            </small>
+                        </div>
+                        
+                        <div class="overlay-settings" id="overlay-settings" style="display: none;">
+                            <div class="overlay-dimension-settings">
+                                <label>Kích thước thanh:</label>
+                                <div class="dimension-controls">
+                                    <div class="dimension-group">
+                                        <label>Chiều rộng (%):</label>
+                                        <div class="size-control">
+                                            <input type="range" id="overlay-width" min="10" max="100" value="100">
+                                            <span id="overlay-width-value">100%</span>
+                                        </div>
+                                    </div>
+                                    <div class="dimension-group">
+                                        <label>Chiều cao (px):</label>
+                                        <div class="size-control">
+                                            <input type="range" id="overlay-height" min="20" max="200" value="60">
+                                            <span id="overlay-height-value">60px</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <div class="overlay-appearance-settings">
+                                <label>Màu nền:</label>
+                                <div class="color-control">
+                                    <input type="color" id="overlay-bg-color" value="#000000">
+                                    <select id="overlay-color-preset">
+                                        <option value="#000000">Đen</option>
+                                        <option value="#ffffff">Trắng</option>
+                                        <option value="#ff0000">Đỏ</option>
+                                        <option value="#00ff00">Xanh lá</option>
+                                        <option value="#0000ff">Xanh dương</option>
+                                        <option value="#ffff00">Vàng</option>
+                                        <option value="#ff00ff">Tím</option>
+                                        <option value="#00ffff">Cyan</option>
+                                        <option value="#808080">Xám</option>
+                                    </select>
+                                </div>
+                            </div>
+                            
+                            <div class="overlay-appearance-settings">
+                                <label>Độ trong suốt:</label>
+                                <div class="size-control">
+                                    <input type="range" id="overlay-opacity" min="0.1" max="1.0" value="0.8" step="0.1">
+                                    <span id="overlay-opacity-value">80%</span>
+                                </div>
+                                <small>0% = trong suốt hoàn toàn, 100% = đặc</small>
+                            </div>
+                            
+                            <div class="overlay-position-settings">
+                                <label>Vị trí thanh:</label>
+                                <select id="overlay-position">
+                                    <option value="top">Trên cùng</option>
+                                    <option value="middle">Giữa màn hình</option>
+                                    <option value="bottom">Dưới cùng</option>
+                                </select>
+                            </div>
+                            
+                            <div class="overlay-offset-settings">
+                                <label>Vi chỉnh vị trí (px):</label>
+                                <input type="number" id="overlay-offset" value="0" min="-100" max="100">
+                                <small>Điều chỉnh lên (+) hoặc xuống (-) từ vị trí chuẩn</small>
+                            </div>
+                        </div>
+                        
+                        <div class="overlay-preview" id="overlay-preview-section" style="display: none;">
+                            <h4>Xem trước thanh overlay:</h4>
+                            <div class="preview-overlay-box">
+                                <div class="video-preview-mock">
+                                    <div class="overlay-bar-preview" id="overlay-bar-preview">
+                                        Thanh overlay demo
+                                    </div>
+                                    <div class="video-content-mock">
+                                        <i class="fas fa-play-circle"></i>
+                                        <span>Nội dung video</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <div class="overlay-actions">
+                            <button class="btn btn-primary" id="preview-overlay-btn" disabled>
+                                <i class="fas fa-eye"></i>
+                                Xem trước trên video
+                            </button>
+                            <button class="btn btn-secondary" id="reset-overlay-btn">
+                                <i class="fas fa-undo"></i>
+                                Reset về mặc định
+                            </button>
+                        </div>
                     </div>
                 </div>
 

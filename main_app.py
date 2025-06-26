@@ -27,6 +27,7 @@ import openai
 from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass
 from enum import Enum
+import math
 
 # Cấu hình logging
 logging.basicConfig(level=logging.INFO)
@@ -619,17 +620,17 @@ def generate_voice_internal(task_id, segments, language, voice_type, speech_rate
                 
             logger.info("")  # Add blank line for readability
         
-        # FIXED: Combine all segments into one audio file với volume cố định
+        # FIXED: Combine all segments into one audio file (volume will be applied during video combination)
         voice_output = os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}_voice.wav")
         
         if audio_segments:
-            logger.info(f"🎛️ Tạo timeline audio với volume cố định: {voice_volume}x")
+            logger.info(f"🎛️ Tạo timeline audio (volume sẽ được apply trong video combination)")
             
             # Create timeline audio using FFmpeg với volume control
             total_duration = max(seg['end'] for seg in segments)
             
             # PHƯƠNG PHÁP MỚI: Tạo filter_complex cho tất cả segments cùng lúc
-            # Này đảm bảo volume cố định và không bị tích lũy
+            # Volume sẽ được apply trong video combination để tránh double application
             
             # Prepare all inputs
             inputs = ['-f', 'lavfi', '-i', f'anullsrc=duration={total_duration}:sample_rate=44100:channel_layout=stereo']
@@ -637,7 +638,7 @@ def generate_voice_internal(task_id, segments, language, voice_type, speech_rate
             for seg_audio in audio_segments:
                 inputs.extend(['-i', seg_audio['file']])
             
-            # Build filter complex with fixed volume for each segment
+            # Build filter complex for each segment (no volume to avoid double application)
             filter_parts = []
             
             # Apply volume và delay cho từng segment
@@ -666,7 +667,7 @@ def generate_voice_internal(task_id, segments, language, voice_type, speech_rate
                     voice_output, '-y'
                 ]
                 
-                logger.info(f"🎵 Mixing {len(audio_segments)} segments với volume cố định...")
+                logger.info(f"🎵 Mixing {len(audio_segments)} segments without volume (volume applied later)...")
                 result = subprocess.run(mix_cmd, capture_output=True, text=True)
                 
                 if result.returncode != 0:
@@ -682,13 +683,12 @@ def generate_voice_internal(task_id, segments, language, voice_type, speech_rate
                     ]
                     subprocess.run(silent_cmd, capture_output=True)
                     
-                    # Mix each segment với volume cố định
+                    # Mix each segment (không apply volume để tránh double application)
                     for seg_audio in audio_segments:
                         temp_output = voice_output.replace('.wav', '_temp.wav')
-                        normalized_volume = voice_volume / 100.0
                         mix_cmd = [
                             'ffmpeg', '-i', voice_output, '-i', seg_audio['file'],
-                            '-filter_complex', f'[1:a]volume={normalized_volume},adelay={int(seg_audio["start"]*1000)}|{int(seg_audio["start"]*1000)}[delayed];[0:a][delayed]amix=inputs=2:duration=first:normalize=0[out]',
+                            '-filter_complex', f'[1:a]adelay={int(seg_audio["start"]*1000)}|{int(seg_audio["start"]*1000)}[delayed];[0:a][delayed]amix=inputs=2:duration=first:normalize=0[out]',
                             '-map', '[out]',
                             temp_output, '-y'
                         ]
@@ -696,7 +696,7 @@ def generate_voice_internal(task_id, segments, language, voice_type, speech_rate
                         if result.returncode == 0:
                             os.replace(temp_output, voice_output)
                 else:
-                    logger.info("✅ Timeline audio created với volume cố định!")
+                    logger.info("✅ Timeline audio created (without volume)!")
             
             # Cleanup temp files
             for seg_audio in audio_segments:
@@ -724,29 +724,16 @@ def generate_voice_internal(task_id, segments, language, voice_type, speech_rate
         return False
 
 def combine_video_audio_subtitles(video_path, audio_path, srt_path, output_path, subtitle_style=None, voice_volume=50.0):
-    """
-    FIXED: Ghép video, audio và subtitles với Windows path handling được cải thiện
-    Uses multi-step approach to avoid complex filter parsing issues
-    """
+    """Ghép video, audio và subtitles với hỗ trợ overlay bar"""
+    logger.info("🚀 STARTING FIXED VIDEO COMBINATION")
+    logger.info(f"Video: {video_path}")
+    logger.info(f"Audio: {audio_path}")
+    logger.info(f"SRT: {srt_path}")
+    logger.info(f"Output: {output_path}")
+    logger.info(f"Voice volume: {voice_volume}x")
+    
     try:
-        logger.info(f"🚀 STARTING FIXED VIDEO COMBINATION")
-        logger.info(f"Video: {video_path}")
-        logger.info(f"Audio: {audio_path if audio_path else 'None'}")
-        logger.info(f"SRT: {srt_path if srt_path else 'None'}")
-        logger.info(f"Output: {output_path}")
-        logger.info(f"Voice volume: {voice_volume}x")
-        
-        # Verify input files exist
-        if not os.path.exists(video_path):
-            raise Exception(f"Video file not found: {video_path}")
-        
-        if audio_path and not os.path.exists(audio_path):
-            logger.warning(f"Audio file not found: {audio_path}")
-            audio_path = None
-        
-        if srt_path and not os.path.exists(srt_path):
-            logger.warning(f"SRT file not found: {srt_path}")
-            srt_path = None
+        success = False
         
         # FIXED: Use multi-step approach to avoid Windows path parsing issues
         
@@ -987,6 +974,437 @@ def combine_video_audio_subtitles(video_path, audio_path, srt_path, output_path,
         logger.error(f"Traceback: {traceback.format_exc()}")
         return False
 
+def create_overlay_bar_filter(overlay_settings, video_width=1920, video_height=1080):
+    """Tạo FFmpeg filter cho overlay bar"""
+    if not overlay_settings or not overlay_settings.get('enabled'):
+        return None
+    
+    # Get overlay properties
+    width_percent = overlay_settings.get('width', 100)
+    height_px = overlay_settings.get('height', 60)
+    bg_color = overlay_settings.get('bgColor', '#000000')
+    opacity = overlay_settings.get('opacity', 0.8)
+    position = overlay_settings.get('position', 'top')
+    offset = overlay_settings.get('offset', 0)
+    
+    # Convert hex color to RGB
+    hex_color = bg_color.replace('#', '')
+    r = int(hex_color[0:2], 16)
+    g = int(hex_color[2:4], 16) 
+    b = int(hex_color[4:6], 16)
+    
+    # Calculate actual width in pixels
+    bar_width = int(video_width * width_percent / 100)
+    bar_height = height_px
+    
+    # Calculate position
+    x_pos = (video_width - bar_width) // 2  # Center horizontally
+    
+    if position == 'top':
+        y_pos = offset
+    elif position == 'middle':
+        y_pos = (video_height - bar_height) // 2 + offset
+    else:  # bottom
+        y_pos = video_height - bar_height - offset
+    
+    # Ensure positions are within bounds
+    x_pos = max(0, min(x_pos, video_width - bar_width))
+    y_pos = max(0, min(y_pos, video_height - bar_height))
+    
+    # Create drawbox filter with opacity
+    # Format: drawbox=x:y:w:h:color@opacity
+    overlay_filter = f"drawbox=x={x_pos}:y={y_pos}:w={bar_width}:h={bar_height}:color={bg_color}@{opacity}:t=fill"
+    
+    logger.info(f"🎨 Overlay filter: {overlay_filter}")
+    logger.info(f"📐 Bar dimensions: {bar_width}x{bar_height} at ({x_pos},{y_pos})")
+    
+    return overlay_filter
+
+def analyze_audio_levels(audio_path):
+    """Phân tích mức độ âm lượng của file audio với multiple methods"""
+    default_levels = {'mean_volume': -20.0, 'max_volume': -3.0, 'rms_db': -20.0}
+    
+    if not os.path.exists(audio_path):
+        logger.warning(f"Audio file not found: {audio_path}")
+        return default_levels
+    
+    try:
+        # Method 1: Simple FFmpeg volumedetect (most reliable)
+        logger.debug(f"Analyzing audio levels for: {audio_path}")
+        detect_cmd = [
+            'ffmpeg', '-i', audio_path, '-af', 'volumedetect', 
+            '-f', 'null', '-', '-v', 'info'
+        ]
+        result = subprocess.run(detect_cmd, capture_output=True, text=True, timeout=30)
+        
+        # Parse from stderr (volumedetect outputs to stderr)
+        if result.returncode == 0 and result.stderr:
+            import re
+            mean_match = re.search(r'mean_volume:\s*(-?\d+\.?\d*)\s*dB', result.stderr)
+            max_match = re.search(r'max_volume:\s*(-?\d+\.?\d*)\s*dB', result.stderr)
+            
+            if mean_match and max_match:
+                mean_volume = float(mean_match.group(1))
+                max_volume = float(max_match.group(1))
+                
+                logger.debug(f"Volumedetect success: mean={mean_volume:.1f}dB, max={max_volume:.1f}dB")
+                return {
+                    'mean_volume': mean_volume,
+                    'max_volume': max_volume,
+                    'rms_db': mean_volume
+                }
+        
+        # Method 2: ffprobe with astats filter
+        logger.debug("Trying astats method...")
+        astats_cmd = [
+            'ffprobe', '-f', 'lavfi', 
+            '-i', f'amovie={audio_path},astats=metadata=1:reset=1', 
+            '-show_entries', 'frame_tags=lavfi.astats.Overall.RMS_level,lavfi.astats.Overall.Peak_level',
+            '-of', 'csv=p=0', '-v', 'quiet'
+        ]
+        astats_result = subprocess.run(astats_cmd, capture_output=True, text=True, timeout=30)
+        
+        if astats_result.returncode == 0 and astats_result.stdout.strip():
+            lines = astats_result.stdout.strip().split('\n')
+            rms_db = None
+            peak_db = None
+            
+            for line in lines:
+                if 'RMS_level' in line:
+                    try:
+                        parts = line.split(',')
+                        for part in parts:
+                            if 'RMS_level' in part and '=' in part:
+                                value = part.split('=')[1].strip()
+                                if value and value != '-inf':
+                                    rms_db = float(value)
+                                break
+                    except (IndexError, ValueError):
+                        pass
+                elif 'Peak_level' in line:
+                    try:
+                        parts = line.split(',')
+                        for part in parts:
+                            if 'Peak_level' in part and '=' in part:
+                                value = part.split('=')[1].strip()
+                                if value and value != '-inf':
+                                    peak_db = float(value)
+                                break
+                    except (IndexError, ValueError):
+                        pass
+            
+            if rms_db is not None and peak_db is not None:
+                logger.debug(f"Astats success: rms={rms_db:.1f}dB, peak={peak_db:.1f}dB")
+                return {
+                    'mean_volume': rms_db,
+                    'max_volume': peak_db,
+                    'rms_db': rms_db
+                }
+        
+        # Method 3: Loudnorm analysis (LUFS to dB conversion)
+        logger.debug("Trying loudnorm method...")
+        loudnorm_cmd = [
+            'ffmpeg', '-i', audio_path, '-af', 'loudnorm=print_format=json', 
+            '-f', 'null', '-', '-v', 'warning'
+        ]
+        loudnorm_result = subprocess.run(loudnorm_cmd, capture_output=True, text=True, timeout=30)
+        
+        if loudnorm_result.returncode == 0 and loudnorm_result.stderr:
+            import re
+            # Look for input_i (integrated loudness) and input_tp (true peak)
+            lufs_match = re.search(r'"input_i"\s*:\s*"(-?\d+\.?\d*)"', loudnorm_result.stderr)
+            peak_match = re.search(r'"input_tp"\s*:\s*"(-?\d+\.?\d*)"', loudnorm_result.stderr)
+            
+            if lufs_match:
+                lufs_value = float(lufs_match.group(1))
+                peak_value = float(peak_match.group(1)) if peak_match else lufs_value + 15
+                
+                # Convert LUFS to approximate RMS dB 
+                # LUFS is roughly equivalent to RMS dB for most content
+                rms_db = lufs_value
+                peak_db = peak_value
+                
+                logger.debug(f"Loudnorm success: LUFS={lufs_value:.1f}, peak={peak_db:.1f}dB")
+                return {
+                    'mean_volume': rms_db,
+                    'max_volume': peak_db,
+                    'rms_db': rms_db
+                }
+        
+        # Method 4: Basic probe (last resort)
+        logger.debug("Trying basic probe...")
+        basic_cmd = ['ffprobe', '-i', audio_path, '-v', 'quiet', '-print_format', 'json', '-show_format']
+        basic_result = subprocess.run(basic_cmd, capture_output=True, text=True, timeout=30)
+        
+        if basic_result.returncode == 0:
+            # File exists and is readable, use smart defaults based on file type
+            import json
+            try:
+                probe_data = json.loads(basic_result.stdout)
+                duration = float(probe_data.get('format', {}).get('duration', 0))
+                if duration > 0:
+                    # File is valid, use medium-level defaults
+                    logger.info(f"Audio file valid (duration: {duration:.1f}s), using smart defaults")
+                    return {
+                        'mean_volume': -18.0,  # Typical voice recording level
+                        'max_volume': -6.0,    # Typical peak level  
+                        'rms_db': -18.0
+                    }
+            except:
+                pass
+        
+    except subprocess.TimeoutExpired:
+        logger.warning(f"Audio analysis timeout for {audio_path}")
+    except Exception as e:
+        logger.warning(f"Audio level analysis error: {e}")
+    
+    logger.info(f"Using default audio levels for {os.path.basename(audio_path)}")
+    return default_levels
+
+def combine_video_audio_subtitles_with_overlay(video_path, audio_path, srt_path, output_path, 
+                                             subtitle_style=None, voice_volume=50.0, overlay_settings=None, audio_settings=None):
+    """Ghép video, audio, subtitles và overlay bar với audio level normalization"""
+    logger.info("🚀 STARTING VIDEO COMBINATION WITH OVERLAY")
+    logger.info(f"Video: {video_path}")
+    logger.info(f"Audio: {audio_path}")
+    logger.info(f"SRT: {srt_path}")
+    logger.info(f"Overlay: {overlay_settings}")
+    logger.info(f"Output: {output_path}")
+    
+    try:
+        # First, get video dimensions for overlay calculation
+        probe_cmd = ['ffprobe', '-v', 'quiet', '-print_format', 'json', '-show_streams', video_path]
+        probe_result = subprocess.run(probe_cmd, capture_output=True, text=True)
+        
+        video_width, video_height = 1920, 1080  # Default
+        if probe_result.returncode == 0:
+            import json
+            probe_data = json.loads(probe_result.stdout)
+            for stream in probe_data.get('streams', []):
+                if stream.get('codec_type') == 'video':
+                    video_width = stream.get('width', 1920)
+                    video_height = stream.get('height', 1080)
+                    break
+        
+        logger.info(f"📐 Video dimensions: {video_width}x{video_height}")
+        
+        # Build filter chain
+        filters = []
+        
+        # Add overlay bar filter if enabled
+        overlay_filter = create_overlay_bar_filter(overlay_settings, video_width, video_height)
+        if overlay_filter:
+            filters.append(overlay_filter)
+        
+        # Add subtitle filter
+        if srt_path and os.path.exists(srt_path):
+            # Use relative path approach for subtitles
+            working_srt = 'temp_subtitles.srt'
+            import shutil
+            shutil.copy2(srt_path, working_srt)
+            
+            # Try ASS conversion first
+            working_ass = 'temp_subtitles.ass'
+            ass_cmd = ['ffmpeg', '-i', working_srt, working_ass, '-y']
+            ass_result = subprocess.run(ass_cmd, capture_output=True)
+            
+            if ass_result.returncode == 0 and os.path.exists(working_ass):
+                filters.append(f'ass={working_ass}')
+                logger.info("📄 Using ASS subtitles")
+            else:
+                filters.append(f'subtitles={working_srt}')
+                logger.info("📄 Using SRT subtitles")
+        
+        # Build FFmpeg command
+        cmd = ['ffmpeg', '-i', video_path]
+        
+        # Add audio input if provided
+        if audio_path and os.path.exists(audio_path):
+            cmd.extend(['-i', audio_path])
+        
+        # Handle audio and video processing
+        if audio_path and os.path.exists(audio_path):
+            # Check if original video has audio
+            probe_cmd = ['ffprobe', '-v', 'quiet', '-select_streams', 'a:0', 
+                        '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', video_path]
+            probe_result = subprocess.run(probe_cmd, capture_output=True, text=True)
+            has_original_audio = probe_result.returncode == 0 and 'audio' in probe_result.stdout
+            
+            # Calculate volume levels from audio settings
+            logger.info(f"🔧 DEBUG: audio_settings={audio_settings}, voice_volume={voice_volume}")
+            
+            if audio_settings:
+                voice_vol_percent = audio_settings.get('voice_volume', voice_volume)
+                original_vol_percent = audio_settings.get('original_volume', 30) if audio_settings.get('keep_original_audio', True) else 0
+            else:
+                voice_vol_percent = voice_volume  # Keep as percentage for now
+                original_vol_percent = 30  # Default original volume (30%)
+            
+            logger.info(f"📊 VOLUME SETTINGS FROM USER:")
+            logger.info(f"   Voice volume: {voice_vol_percent}%")
+            logger.info(f"   Original volume: {original_vol_percent}%")
+            
+            # ENHANCED AUDIO ANALYSIS
+            logger.info(f"🔍 ANALYZING AUDIO LEVELS...")
+            
+            # Analyze voice audio levels
+            voice_levels = analyze_audio_levels(audio_path)
+            logger.info(f"📈 Voice Audio Analysis:")
+            logger.info(f"   Mean Level: {voice_levels['mean_volume']:.1f} dB")
+            logger.info(f"   Peak Level: {voice_levels['max_volume']:.1f} dB")
+            
+            # Analyze original audio levels if present
+            original_levels = {'mean_volume': -20.0, 'max_volume': -3.0, 'rms_db': -20.0}  # Default
+            if has_original_audio:
+                # Extract original audio temporarily for analysis
+                temp_orig_audio = 'temp_original_audio.wav'
+                try:
+                    extract_cmd = ['ffmpeg', '-i', video_path, '-q:a', '0', '-map', 'a', temp_orig_audio, '-y']
+                    extract_result = subprocess.run(extract_cmd, capture_output=True, timeout=30)
+                    
+                    if extract_result.returncode == 0 and os.path.exists(temp_orig_audio):
+                        original_levels = analyze_audio_levels(temp_orig_audio)
+                        logger.info(f"📈 Original Audio Analysis:")
+                        logger.info(f"   Mean Level: {original_levels['mean_volume']:.1f} dB")
+                        logger.info(f"   Peak Level: {original_levels['max_volume']:.1f} dB")
+                        os.remove(temp_orig_audio)
+                    else:
+                        logger.warning("Failed to extract original audio for analysis")
+                        logger.info(f"📈 Original Audio Analysis (Default):")
+                        logger.info(f"   Mean Level: {original_levels['mean_volume']:.1f} dB")
+                        logger.info(f"   Peak Level: {original_levels['max_volume']:.1f} dB")
+                except subprocess.TimeoutExpired:
+                    logger.warning("Original audio extraction timeout")
+                    logger.info(f"📈 Original Audio Analysis (Default):")
+                    logger.info(f"   Mean Level: {original_levels['mean_volume']:.1f} dB")
+                    logger.info(f"   Peak Level: {original_levels['max_volume']:.1f} dB")
+                except Exception as e:
+                    logger.warning(f"Original audio analysis error: {e}")
+                    logger.info(f"📈 Original Audio Analysis (Default):")
+                    logger.info(f"   Mean Level: {original_levels['mean_volume']:.1f} dB")
+                    logger.info(f"   Peak Level: {original_levels['max_volume']:.1f} dB")
+                finally:
+                    # Cleanup temp file if it exists
+                    if os.path.exists(temp_orig_audio):
+                        try:
+                            os.remove(temp_orig_audio)
+                        except:
+                            pass
+            
+            # CALCULATE NORMALIZED VOLUMES
+            # Target level: -20dB RMS for normalization baseline
+            target_rms = -20.0
+            
+            # Calculate voice normalization
+            voice_rms = voice_levels['mean_volume']
+            voice_norm_adjustment = target_rms - voice_rms  # dB adjustment needed
+            
+            # Calculate original normalization if present
+            original_norm_adjustment = 0.0
+            if has_original_audio:
+                original_rms = original_levels['mean_volume']
+                original_norm_adjustment = target_rms - original_rms  # dB adjustment needed
+            
+            logger.info(f"🎚️ NORMALIZATION ADJUSTMENTS:")
+            logger.info(f"   Voice: {voice_norm_adjustment:+.1f} dB (to reach {target_rms} dB baseline)")
+            if has_original_audio:
+                logger.info(f"   Original: {original_norm_adjustment:+.1f} dB (to reach {target_rms} dB baseline)")
+            
+            # Apply user volume settings on top of normalization
+            # Convert percentage to dB: 100% = 0dB, 50% = -6dB, 30% = -10.5dB
+            voice_user_db = 20 * math.log10(voice_vol_percent / 100.0) if voice_vol_percent > 0 else -60
+            original_user_db = 20 * math.log10(original_vol_percent / 100.0) if original_vol_percent > 0 else -60
+            
+            # Final volume adjustments = normalization + user settings
+            final_voice_db = voice_norm_adjustment + voice_user_db
+            final_original_db = original_norm_adjustment + original_user_db if has_original_audio else -60
+            
+            logger.info(f"🎵 FINAL VOLUME CALCULATIONS:")
+            logger.info(f"   Voice: {voice_norm_adjustment:+.1f} dB (norm) + {voice_user_db:+.1f} dB (user) = {final_voice_db:+.1f} dB")
+            if has_original_audio:
+                logger.info(f"   Original: {original_norm_adjustment:+.1f} dB (norm) + {original_user_db:+.1f} dB (user) = {final_original_db:+.1f} dB")
+            
+            # Convert dB back to linear scale for FFmpeg volume filter
+            voice_vol_linear = 10 ** (final_voice_db / 20.0)
+            original_vol_linear = 10 ** (final_original_db / 20.0) if has_original_audio else 0.0
+            
+            logger.info(f"🔊 FINAL VOLUME MULTIPLIERS:")
+            logger.info(f"   Voice: {voice_vol_linear:.3f} (linear scale)")
+            if has_original_audio:
+                logger.info(f"   Original: {original_vol_linear:.3f} (linear scale)")
+            
+            # Build complex filter for both video and audio
+            complex_filters = []
+            
+            # Add video filters if any
+            if filters:
+                video_filter = ','.join(filters)
+                complex_filters.append(f'[0:v]{video_filter}[v]')
+            
+            # Add audio mixing with proper normalization
+            if has_original_audio:
+                audio_filter = f'[0:a]volume={original_vol_linear:.6f}[orig];[1:a]volume={voice_vol_linear:.6f}[voice];[orig][voice]amix=inputs=2:duration=first:normalize=0[a]'
+                complex_filters.append(audio_filter)
+            else:
+                voice_filter = f'[1:a]volume={voice_vol_linear:.6f}[a]'
+                complex_filters.append(voice_filter)
+            
+            # Apply complex filter
+            if complex_filters:
+                cmd.extend(['-filter_complex', ';'.join(complex_filters)])
+                
+                # Map outputs
+                if filters:
+                    cmd.extend(['-map', '[v]', '-map', '[a]'])
+                else:
+                    cmd.extend(['-map', '0:v', '-map', '[a]'])
+            else:
+                # No filters, direct mapping
+                cmd.extend(['-map', '0:v', '-map', '1:a'])
+        else:
+            # Video only
+            if filters:
+                video_filter = ','.join(filters)
+                cmd.extend(['-vf', video_filter])
+            cmd.extend(['-map', '0:v'])
+        
+        # Output settings
+        cmd.extend([
+            '-c:v', 'libx264', '-preset', 'fast', '-crf', '23',
+            '-c:a', 'aac', '-b:a', '128k',
+            output_path, '-y'
+        ])
+        
+        logger.info(f"🎬 Running FFmpeg command...")
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        
+        # Cleanup temp files
+        for temp_file in ['temp_subtitles.srt', 'temp_subtitles.ass']:
+            if os.path.exists(temp_file):
+                os.remove(temp_file)
+        
+        if result.returncode == 0:
+            file_size = os.path.getsize(output_path)
+            logger.info(f"✅ SUCCESS: Video with overlay completed - {file_size} bytes")
+            
+            # FINAL AUDIO VERIFICATION
+            logger.info(f"🔍 VERIFYING FINAL AUDIO LEVELS...")
+            final_levels = analyze_audio_levels(output_path)
+            logger.info(f"📊 Final Video Audio Analysis:")
+            logger.info(f"   Mean Level: {final_levels['mean_volume']:.1f} dB")
+            logger.info(f"   Peak Level: {final_levels['max_volume']:.1f} dB")
+            
+            return True
+        else:
+            logger.error(f"❌ FFmpeg failed: {result.stderr}")
+            return False
+            
+    except Exception as e:
+        logger.error(f"Video combination with overlay error: {e}")
+        import traceback
+        logger.error(f"Traceback: {traceback.format_exc()}")
+        return False
+
 # API Routes
 
 @app.route('/')
@@ -1216,7 +1634,7 @@ def generate_voice(task_id):
     voice_type = data.get('voice_type', 'female')
     voice_id = data.get('voice_id')  # NEW: Specific voice ID from frontend
     speech_rate = data.get('speech_rate', 1.0)
-    voice_volume = data.get('voice_volume', 50.0)  # EXTREME volume by default
+    voice_volume = data.get('voice_volume', 50.0)  # Default voice volume 50%
     segments = data.get('segments', [])
     
     if not segments and 'segments' not in processing_tasks[task_id]:
@@ -1329,17 +1747,17 @@ def generate_voice(task_id):
                 'current_step': 'Combining audio segments...'
             })
             
-            # FIXED: Combine all segments into one audio file với volume cố định
+            # FIXED: Combine all segments into one audio file (volume will be applied during video combination)
             voice_output = os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}_voice.wav")
             
             if audio_segments:
-                logger.info(f"🎛️ Tạo timeline audio với volume cố định: {voice_volume}x")
+                logger.info(f"🎛️ Tạo timeline audio (volume sẽ được apply trong video combination)")
                 
                 # Create timeline audio using FFmpeg với volume control
                 total_duration = max(seg['end'] for seg in segments)
                 
                 # PHƯƠNG PHÁP MỚI: Tạo filter_complex cho tất cả segments cùng lúc
-                # Này đảm bảo volume cố định và không bị tích lũy
+                # Volume sẽ được apply trong video combination để tránh double application
                 
                 # Prepare all inputs
                 inputs = ['-f', 'lavfi', '-i', f'anullsrc=duration={total_duration}:sample_rate=44100:channel_layout=stereo']
@@ -1347,15 +1765,14 @@ def generate_voice(task_id):
                 for seg_audio in audio_segments:
                     inputs.extend(['-i', seg_audio['file']])
                 
-                # Build filter complex with fixed volume for each segment
+                # Build filter complex for each segment (no volume to avoid double application)
                 filter_parts = []
                 
-                # Apply volume và delay cho từng segment
+                # Apply delay cho từng segment (không apply volume ở đây để tránh double application)
                 for i, seg_audio in enumerate(audio_segments, 1):
                     delay_ms = int(seg_audio["start"] * 1000)
-                    # Áp dụng volume cố định theo slider người dùng
-                    normalized_volume = voice_volume / 100.0  # Convert từ 0-100 về 0-1
-                    filter_parts.append(f'[{i}:a]volume={normalized_volume},adelay={delay_ms}|{delay_ms}[seg{i}]')
+                    # Chỉ apply delay, volume sẽ được apply trong video combination
+                    filter_parts.append(f'[{i}:a]adelay={delay_ms}|{delay_ms}[seg{i}]')
                 
                 # Mix tất cả segments với base silent audio
                 if filter_parts:
@@ -1376,7 +1793,7 @@ def generate_voice(task_id):
                         voice_output, '-y'
                     ]
                     
-                    logger.info(f"🎵 Mixing {len(audio_segments)} segments với volume cố định...")
+                    logger.info(f"🎵 Mixing {len(audio_segments)} segments without volume (volume applied later)...")
                     result = subprocess.run(mix_cmd, capture_output=True, text=True)
                     
                     if result.returncode != 0:
@@ -1392,13 +1809,12 @@ def generate_voice(task_id):
                         ]
                         subprocess.run(silent_cmd, capture_output=True)
                         
-                        # Mix each segment với volume cố định
+                        # Mix each segment (không apply volume để tránh double application)
                         for seg_audio in audio_segments:
                             temp_output = voice_output.replace('.wav', '_temp.wav')
-                            normalized_volume = voice_volume / 100.0
                             mix_cmd = [
                                 'ffmpeg', '-i', voice_output, '-i', seg_audio['file'],
-                                '-filter_complex', f'[1:a]volume={normalized_volume},adelay={int(seg_audio["start"]*1000)}|{int(seg_audio["start"]*1000)}[delayed];[0:a][delayed]amix=inputs=2:duration=first:normalize=0[out]',
+                                '-filter_complex', f'[1:a]adelay={int(seg_audio["start"]*1000)}|{int(seg_audio["start"]*1000)}[delayed];[0:a][delayed]amix=inputs=2:duration=first:normalize=0[out]',
                                 '-map', '[out]',
                                 temp_output, '-y'
                             ]
@@ -1406,7 +1822,7 @@ def generate_voice(task_id):
                             if result.returncode == 0:
                                 os.replace(temp_output, voice_output)
                     else:
-                        logger.info("✅ Timeline audio created với volume cố định!")
+                        logger.info("✅ Timeline audio created (without volume)!")
                 
                 # Cleanup temp files
                 for seg_audio in audio_segments:
@@ -1453,175 +1869,200 @@ def generate_voice(task_id):
 @app.route('/api/create_video_with_voice/<task_id>', methods=['POST'])
 def create_video_with_voice(task_id):
     """Tạo video hoàn chỉnh: Generate voice + Create final video"""
+    try:
+        if task_id not in processing_tasks:
+            return jsonify({'error': 'Task not found'}), 404
+        
+        data = request.get_json() or {}
+        
+        # Voice generation settings
+        language = data.get('language', 'vi')
+        voice_type = data.get('voice_type', 'female')
+        voice_id = data.get('voice_id')  # NEW: Specific voice ID from frontend
+        speech_rate = data.get('speech_rate', 1.0)
+        voice_volume = data.get('voice_volume', 50.0)  # Get voice volume once
+        
+        # Video creation settings
+        include_subtitles = data.get('include_subtitles', True)
+        include_voice = data.get('include_voice', True)
+        subtitle_style = data.get('subtitle_style', {})
+        
+        # Check if we have subtitle segments
+        if 'segments' not in processing_tasks[task_id] and 'srt_path' not in processing_tasks[task_id]:
+            return jsonify({'error': 'No subtitle data found. Please generate subtitles or upload SRT first.'}), 400
+        
+        def process_combined():
+            try:
+                processing_tasks[task_id].update({
+                    'status': 'processing_combined',
+                    'progress': 10,
+                    'current_step': 'Preparing files...'
+                })
+                
+                # Get paths
+                video_path = processing_tasks[task_id]['file_path']
+                srt_path = processing_tasks[task_id].get('srt_path')
+                
+                # Step 1: Generate voice first if it doesn't exist
+                audio_path = os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}_voice.wav")
+                
+                if not os.path.exists(audio_path):
+                    logger.info("🎤 Voice file not found, generating voice first...")
+                    
+                    # Get segments for voice generation
+                    segments = data.get('segments', [])
+                    if not segments and 'segments' in processing_tasks[task_id]:
+                        segments = processing_tasks[task_id]['segments']
+                    elif not segments:
+                        # Try to get from SRT file
+                        if srt_path and os.path.exists(srt_path):
+                            with open(srt_path, 'r', encoding='utf-8') as f:
+                                srt_content = f.read()
+                            segments = parse_srt_content(srt_content)
+                    
+                    if not segments:
+                        raise Exception("No subtitle segments found for voice generation")
+                    
+                    processing_tasks[task_id].update({
+                        'progress': 20,
+                        'current_step': 'Generating voice first...'
+                    })
+                    
+                    # Generate voice using internal function
+                    voice_success = generate_voice_internal(
+                        task_id, segments, language, voice_type, speech_rate, voice_volume, voice_id
+                    )
+                    
+                    if not voice_success or not os.path.exists(audio_path):
+                        raise Exception("Failed to generate voice")
+                    
+                    logger.info(f"✅ Voice generated successfully: {audio_path}")
+                
+                # Parse overlay settings from request
+                overlay_settings = data.get('overlay_settings')
+                
+                # Parse audio settings from request
+                audio_settings = data.get('audio_settings')
+                
+                # Output path
+                output_path = os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}_final.mp4")
+                
+                processing_tasks[task_id].update({
+                    'progress': 70,
+                    'current_step': 'Creating final video...'
+                })
+                
+                # Combine everything with overlay support
+                success = combine_video_audio_subtitles_with_overlay(
+                    video_path, audio_path, srt_path, output_path, 
+                    subtitle_style=None, voice_volume=voice_volume, overlay_settings=overlay_settings, audio_settings=audio_settings
+                )
+                
+                if success:
+                    processing_tasks[task_id].update({
+                        'status': 'completed',
+                        'progress': 100,
+                        'current_step': 'Completed!',
+                        'final_video_path': output_path
+                    })
+                    logger.info(f"Combined video created for task {task_id}: {output_path}")
+                else:
+                    raise Exception("Failed to create final video")
+                    
+            except Exception as e:
+                logger.error(f"Combined processing error: {e}")
+                processing_tasks[task_id].update({
+                    'status': 'error',
+                    'error': str(e)
+                })
+        
+        # Start processing in background
+        thread = threading.Thread(target=process_combined)
+        thread.daemon = True
+        thread.start()
+        
+        return jsonify({'message': 'Combined video creation started'})
+        
+    except Exception as e:
+        logger.error(f"Combined video creation error: {e}")
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/create_final_video/<task_id>', methods=['POST'])
+def create_final_video(task_id):
+    """Tạo video cuối cùng từ video, audio và subtitles"""
     if task_id not in processing_tasks:
         return jsonify({'error': 'Task not found'}), 404
     
-    data = request.get_json() or {}
+    data = request.get_json()
     
-    # Voice generation settings
-    language = data.get('language', 'vi')
-    voice_type = data.get('voice_type', 'female')
-    voice_id = data.get('voice_id')  # NEW: Specific voice ID from frontend
-    speech_rate = data.get('speech_rate', 1.0)
-    voice_volume = data.get('voice_volume', 50.0)  # EXTREME volume by default
-    
-    # Video creation settings
-    include_subtitles = data.get('include_subtitles', True)
-    include_voice = data.get('include_voice', True)
-    subtitle_style = data.get('subtitle_style', {})
-    
-    # Check if we have subtitle segments
-    if 'segments' not in processing_tasks[task_id] and 'srt_path' not in processing_tasks[task_id]:
-        return jsonify({'error': 'No subtitle data found. Please generate subtitles or upload SRT first.'}), 400
-    
-    def process_combined():
+    def process_final():
         try:
             processing_tasks[task_id].update({
-                'status': 'processing_combined',
-                'progress': 5,
-                'current_step': 'Starting combined process...'
+                'status': 'processing_final',
+                'progress': 10,
+                'current_step': 'Preparing final video...'
             })
             
-            task = processing_tasks[task_id]
+            # Get file paths
+            video_path = processing_tasks[task_id]['file_path']
+            audio_path = processing_tasks[task_id].get('voice_path')
+            srt_path = processing_tasks[task_id].get('srt_path')
             
-            # Memory optimization before processing
-            import gc
-            gc.collect()
-            logger.info("Starting combined video processing...")
+            # Parse overlay settings from request
+            overlay_settings = data.get('overlay_settings')
             
-            # Step 1: Generate voice if needed and include_voice is True
-            if include_voice and 'voice_path' not in task:
-                processing_tasks[task_id].update({
-                    'progress': 10,
-                    'current_step': 'Generating voice...'
-                })
-                
-                # Get segments from existing data
-                segments = task.get('segments', [])
-                if not segments and 'srt_path' in task:
-                    # Parse SRT file to get segments
-                    with open(task['srt_path'], 'r', encoding='utf-8') as f:
-                        srt_content = f.read()
-                    segments = parse_srt_content(srt_content)
-                
-                if not segments:
-                    raise Exception("No subtitle segments found for voice generation")
-                
-                logger.info(f"Generating voice with {len(segments)} segments")
-                
-                # Generate voice with progress updates
-                processing_tasks[task_id].update({
-                    'progress': 20,
-                    'current_step': f'Generating voice for {len(segments)} segments...'
-                })
-                
-                voice_success = generate_voice_internal(task_id, segments, language, voice_type, speech_rate, voice_volume, voice_id)
-                
-                if not voice_success:
-                    raise Exception("Voice generation failed")
-                
-                # Memory cleanup after voice generation
-                import gc
-                gc.collect()
-                
-                processing_tasks[task_id].update({
-                    'progress': 60,
-                    'current_step': 'Voice generation completed successfully'
-                })
+            # Parse audio settings from request
+            audio_settings = data.get('audio_settings')
             
-            # Step 2: Create final video
-            processing_tasks[task_id].update({
-                'progress': 70,
-                'current_step': 'Creating final video...'
-            })
-            
-            task = processing_tasks[task_id]  # Refresh task data
-            video_path = task['file_path']
-            
-            # Prepare paths with proper validation
-            srt_path = None
-            if include_subtitles:
-                srt_path = task.get('srt_path')
-                # Check alternative SRT paths if main one doesn't exist
-                if not srt_path or not os.path.exists(srt_path):
-                    alt_srt_paths = [
-                        os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}_subtitles.srt"),
-                        os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}_uploaded.srt"),
-                        os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}.srt")
-                    ]
-                    for alt_path in alt_srt_paths:
-                        if os.path.exists(alt_path):
-                            srt_path = alt_path
-                            logger.info(f"Found SRT at: {srt_path}")
-                            break
-            
-            audio_path = None
-            if include_voice:
-                audio_path = task.get('voice_path')
-                # Check alternative voice paths if main one doesn't exist
-                if not audio_path or not os.path.exists(audio_path):
-                    alt_audio_paths = [
-                        os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}_voice.wav"),
-                        os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}_voice.mp3")
-                    ]
-                    for alt_path in alt_audio_paths:
-                        if os.path.exists(alt_path):
-                            audio_path = alt_path
-                            logger.info(f"Found voice at: {audio_path}")
-                            break
-            
-            output_path = os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}_final.mp4")
-            
-            # Log all paths before processing
-            logger.info(f"Final video creation paths for task {task_id}:")
-            logger.info(f"  Video: {video_path} (exists: {os.path.exists(video_path)})")
+            logger.info("Final video creation paths for task {}:".format(task_id))
+            logger.info(f"  Video: {video_path} (exists: {os.path.exists(video_path) if video_path else False})")
             logger.info(f"  Audio: {audio_path} (exists: {os.path.exists(audio_path) if audio_path else False})")
             logger.info(f"  SRT: {srt_path} (exists: {os.path.exists(srt_path) if srt_path else False})")
+            logger.info(f"  Overlay: {overlay_settings}")
+            logger.info(f"  Audio Settings: {audio_settings}")
+            
+            # Output path
+            output_path = os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}_final.mp4")
             logger.info(f"  Output: {output_path}")
             
             processing_tasks[task_id].update({
-                'progress': 80,
-                'current_step': 'Combining video, audio and subtitles...'
+                'progress': 50,
+                'current_step': 'Combining video components...'
             })
             
-            # Verify video exists
-            if not os.path.exists(video_path):
-                raise Exception(f"Source video not found: {video_path}")
+            # Get voice volume
+            voice_volume = data.get('voice_volume', 50.0)
             
-            # Combine everything
-            success = combine_video_audio_subtitles(
-                video_path, audio_path, srt_path, output_path, subtitle_style, voice_volume
+            # Combine everything with overlay support
+            success = combine_video_audio_subtitles_with_overlay(
+                video_path, audio_path, srt_path, output_path, 
+                subtitle_style=None, voice_volume=voice_volume, overlay_settings=overlay_settings, audio_settings=audio_settings
             )
             
             if success:
                 processing_tasks[task_id].update({
                     'status': 'completed',
                     'progress': 100,
-                    'current_step': 'Video with voice created successfully!',
+                    'current_step': 'Completed!',
                     'final_video_path': output_path
                 })
                 logger.info(f"Combined video created for task {task_id}: {output_path}")
             else:
-                raise Exception("Failed to create final video")
+                raise Exception("Combined video creation error: Failed to create final video")
                 
         except Exception as e:
-            logger.error(f"Combined video creation error: {e}")
+            logger.error(f"Final video creation error: {e}")
             processing_tasks[task_id].update({
                 'status': 'error',
                 'error': str(e)
             })
     
-    # Start processing in background
-    thread = threading.Thread(target=process_combined)
+    # Start processing in background  
+    thread = threading.Thread(target=process_final)
     thread.daemon = True
     thread.start()
     
-    return jsonify({'message': 'Combined video creation started', 'steps': ['Generate Voice', 'Create Video']})
-
-@app.route('/api/create_final_video/<task_id>', methods=['POST'])
-def create_final_video(task_id):
-    """Alias for create_video_with_voice for compatibility"""
-    return create_video_with_voice(task_id)
+    return jsonify({'message': 'Final video creation started'})
 
 @app.route('/api/status/<task_id>')
 def get_status(task_id):

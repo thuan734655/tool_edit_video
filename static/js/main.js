@@ -282,6 +282,51 @@ class VideoEditor {
                 this.hideNotification();
             }
         });
+
+        // Overlay bar controls
+        this.addEventListenerSafely('enable-overlay-bar', 'change', (e) => {
+            this.toggleOverlaySettings(e.target.checked);
+        });
+
+        this.addEventListenerSafely('overlay-width', 'input', (e) => {
+            this.updateOverlayWidthDisplay(e.target.value);
+            this.updateOverlayPreview();
+        });
+
+        this.addEventListenerSafely('overlay-height', 'input', (e) => {
+            this.updateOverlayHeightDisplay(e.target.value);
+            this.updateOverlayPreview();
+        });
+
+        this.addEventListenerSafely('overlay-bg-color', 'input', () => {
+            this.updateOverlayPreview();
+        });
+
+        this.addEventListenerSafely('overlay-color-preset', 'change', (e) => {
+            document.getElementById('overlay-bg-color').value = e.target.value;
+            this.updateOverlayPreview();
+        });
+
+        this.addEventListenerSafely('overlay-opacity', 'input', (e) => {
+            this.updateOverlayOpacityDisplay(e.target.value);
+            this.updateOverlayPreview();
+        });
+
+        this.addEventListenerSafely('overlay-position', 'change', () => {
+            this.updateOverlayPreview();
+        });
+
+        this.addEventListenerSafely('overlay-offset', 'input', () => {
+            this.updateOverlayPreview();
+        });
+
+        this.addEventListenerSafely('preview-overlay-btn', 'click', () => {
+            this.previewOverlayOnVideo();
+        });
+
+        this.addEventListenerSafely('reset-overlay-btn', 'click', () => {
+            this.resetOverlaySettings();
+        });
     }
 
     async handleVideoUpload(file) {
@@ -459,7 +504,7 @@ class VideoEditor {
             const speechSettings = this.getSpeechSettings();
             
             // Send timeline segments to server using the correct endpoint
-            const response = await fetch(`/api/generate_voice_from_srt/${this.currentTaskId}`, {
+            const response = await fetch(`/api/generate_voice/${this.currentTaskId}`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json'
@@ -514,7 +559,7 @@ class VideoEditor {
             
             const speechSettings = this.getSpeechSettings();
             
-            const response = await fetch(`/api/generate_voice_from_srt/${this.currentTaskId}`, {
+            const response = await fetch(`/api/generate_voice/${this.currentTaskId}`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json'
@@ -572,6 +617,7 @@ class VideoEditor {
 
         try {
             const subtitleSettings = this.getSubtitleSettings();
+            const overlaySettings = this.getOverlaySettings();
             
             const response = await fetch(`/api/create_final_video/${this.currentTaskId}`, {
                 method: 'POST',
@@ -579,7 +625,8 @@ class VideoEditor {
                     'Content-Type': 'application/json'
                 },
                 body: JSON.stringify({
-                    subtitle_settings: subtitleSettings
+                    subtitle_settings: subtitleSettings,
+                    overlay_settings: overlaySettings
                 })
             });
 
@@ -603,31 +650,17 @@ class VideoEditor {
 
     async downloadFile(fileType) {
         if (!this.currentTaskId) {
-            this.showNotification('Không có file để tải!', 'error');
+            this.showNotification('Không có task nào để tải file', 'error');
             return;
         }
 
-        try {
-            const response = await fetch(`/api/download/${this.currentTaskId}/${fileType}`);
-            
-            if (response.ok) {
-                const blob = await response.blob();
-                const url = window.URL.createObjectURL(blob);
-                const a = document.createElement('a');
-                a.href = url;
-                a.download = `${fileType}_${this.currentTaskId}.${fileType === 'srt' ? 'srt' : 'mp4'}`;
-                document.body.appendChild(a);
-                a.click();
-                window.URL.revokeObjectURL(url);
-                document.body.removeChild(a);
-                this.showNotification('Tải file thành công!', 'success');
-            } else {
-                this.showNotification('File chưa sẵn sàng!', 'error');
-            }
-        } catch (error) {
-            this.showNotification('Lỗi tải file!', 'error');
-            console.error('Download error:', error);
-        }
+        const downloadUrl = `/api/download/${this.currentTaskId}/${fileType}`;
+        const link = document.createElement('a');
+        link.href = downloadUrl;
+        link.download = '';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
     }
 
     async manualCleanup() {
@@ -2091,14 +2124,7 @@ class VideoEditor {
     updateVoiceVolumeDisplay(volume) {
         const display = document.getElementById('voice-volume-value');
         if (display) {
-            const volumeText = volume == 50 ? `${volume}x (EXTREME)` : 
-                              volume >= 40 ? `${volume}x (Siêu to)` :
-                              volume >= 30 ? `${volume}x (Rất to)` :
-                              volume >= 20 ? `${volume}x (To)` :
-                              volume >= 15 ? `${volume}x (Vừa)` :
-                              volume >= 10 ? `${volume}x (Nhỏ)` :
-                              `${volume}x (Rất nhỏ)`;
-            display.textContent = volumeText;
+            display.textContent = `${volume}%`;
         }
     }
 
@@ -2400,7 +2426,7 @@ class VideoEditor {
 
     async createVideoWithVoice() {
         if (!this.currentTaskId) {
-            this.showNotification('Vui lòng upload video và tạo phụ đề trước!', 'error');
+            this.showNotification('Vui lòng upload video trước', 'error');
             return;
         }
 
@@ -2432,6 +2458,9 @@ class VideoEditor {
             const subtitleSettings = this.getSubtitleSettings();
             const audioSettings = this.getAudioSettings();
             
+            // Get overlay settings
+            const overlaySettings = this.getOverlaySettings();
+            
             // Call the new combined API endpoint
             const response = await fetch(`/api/create_video_with_voice/${this.currentTaskId}`, {
                 method: 'POST',
@@ -2452,7 +2481,10 @@ class VideoEditor {
                     audio_settings: audioSettings,
                     
                     // Video settings
-                    subtitle_settings: subtitleSettings
+                    subtitle_settings: subtitleSettings,
+                    
+                    // Overlay settings
+                    overlay_settings: overlaySettings
                 })
             });
 
@@ -2600,6 +2632,212 @@ class VideoEditor {
             voice_volume: voiceVolume
         };
     }
+
+    // Overlay Bar Methods
+    toggleOverlaySettings(enabled) {
+        const settings = document.getElementById('overlay-settings');
+        const previewSection = document.getElementById('overlay-preview-section');
+        const previewBtn = document.getElementById('preview-overlay-btn');
+        
+        if (enabled) {
+            settings.style.display = 'block';
+            previewSection.style.display = 'block';
+            previewBtn.disabled = false;
+            settings.classList.add('show');
+            previewSection.classList.add('show');
+            this.updateOverlayPreview();
+        } else {
+            settings.style.display = 'none';
+            previewSection.style.display = 'none';
+            previewBtn.disabled = true;
+            settings.classList.remove('show');
+            previewSection.classList.remove('show');
+        }
+        
+        console.log(`🔄 Overlay bar ${enabled ? 'enabled' : 'disabled'}`);
+    }
+
+    updateOverlayWidthDisplay(value) {
+        const display = document.getElementById('overlay-width-value');
+        if (display) {
+            display.textContent = `${value}%`;
+        }
+    }
+
+    updateOverlayHeightDisplay(value) {
+        const display = document.getElementById('overlay-height-value');
+        if (display) {
+            display.textContent = `${value}px`;
+        }
+    }
+
+    updateOverlayOpacityDisplay(value) {
+        const display = document.getElementById('overlay-opacity-value');
+        if (display) {
+            const percentage = Math.round(value * 100);
+            display.textContent = `${percentage}%`;
+        }
+    }
+
+    updateOverlayPreview() {
+        const overlayBar = document.getElementById('overlay-bar-preview');
+        if (!overlayBar) return;
+        
+        // Get current settings
+        const width = document.getElementById('overlay-width').value;
+        const height = document.getElementById('overlay-height').value;
+        const bgColor = document.getElementById('overlay-bg-color').value;
+        const opacity = document.getElementById('overlay-opacity').value;
+        const position = document.getElementById('overlay-position').value;
+        const offset = document.getElementById('overlay-offset').value;
+        
+        // Apply styles
+        overlayBar.style.width = `${width}%`;
+        overlayBar.style.height = `${height}px`;
+        overlayBar.style.backgroundColor = bgColor;
+        overlayBar.style.opacity = opacity;
+        
+        // Position the bar
+        overlayBar.className = 'overlay-bar-preview';
+        if (position === 'middle') {
+            overlayBar.classList.add('middle');
+            overlayBar.style.transform = `translateY(-50%) translateY(${offset}px)`;
+        } else if (position === 'bottom') {
+            overlayBar.classList.add('bottom');
+            overlayBar.style.bottom = `${-offset}px`;
+            overlayBar.style.top = 'auto';
+        } else {
+            // top position
+            overlayBar.style.top = `${offset}px`;
+            overlayBar.style.transform = 'none';
+        }
+        
+        // Update text content
+        const brightness = this.getBrightness(bgColor);
+        overlayBar.style.color = brightness > 128 ? '#000000' : '#ffffff';
+        overlayBar.textContent = `Overlay ${width}% × ${height}px`;
+        
+        console.log(`🎨 Overlay preview updated: ${width}% × ${height}px, ${bgColor}, ${Math.round(opacity * 100)}%`);
+    }
+
+    getBrightness(hexColor) {
+        // Convert hex to RGB and calculate brightness
+        const hex = hexColor.replace('#', '');
+        const r = parseInt(hex.substr(0, 2), 16);
+        const g = parseInt(hex.substr(2, 2), 16);
+        const b = parseInt(hex.substr(4, 2), 16);
+        return (r * 299 + g * 587 + b * 114) / 1000;
+    }
+
+    previewOverlayOnVideo() {
+        if (!this.videoElement || !this.videoElement.src) {
+            this.showNotification('Vui lòng upload video trước', 'warning');
+            return;
+        }
+        
+        // Create overlay on actual video
+        this.addOverlayToVideo();
+        this.showNotification('Overlay được hiển thị trên video', 'success');
+    }
+
+    addOverlayToVideo() {
+        const videoWrapper = document.getElementById('video-wrapper');
+        if (!videoWrapper) return;
+        
+        // Remove existing overlay
+        const existingOverlay = videoWrapper.querySelector('.video-overlay-bar');
+        if (existingOverlay) {
+            existingOverlay.remove();
+        }
+        
+        // Get current settings
+        const width = document.getElementById('overlay-width').value;
+        const height = document.getElementById('overlay-height').value;
+        const bgColor = document.getElementById('overlay-bg-color').value;
+        const opacity = document.getElementById('overlay-opacity').value;
+        const position = document.getElementById('overlay-position').value;
+        const offset = document.getElementById('overlay-offset').value;
+        
+        // Create overlay element
+        const overlay = document.createElement('div');
+        overlay.className = 'video-overlay-bar';
+        overlay.style.cssText = `
+            position: absolute;
+            left: ${(100 - width) / 2}%;
+            width: ${width}%;
+            height: ${height}px;
+            background-color: ${bgColor};
+            opacity: ${opacity};
+            z-index: 15;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: ${this.getBrightness(bgColor) > 128 ? '#000' : '#fff'};
+            font-weight: bold;
+            font-size: 14px;
+            pointer-events: none;
+            transition: all 0.3s ease;
+        `;
+        
+        // Position the overlay
+        if (position === 'middle') {
+            overlay.style.top = `calc(50% - ${height/2}px + ${offset}px)`;
+        } else if (position === 'bottom') {
+            overlay.style.bottom = `${offset}px`;
+        } else {
+            overlay.style.top = `${offset}px`;
+        }
+        
+        overlay.textContent = `Overlay Bar - ${width}% × ${height}px`;
+        
+        videoWrapper.appendChild(overlay);
+        
+        console.log(`🎬 Overlay added to video: ${width}% × ${height}px at ${position}`);
+    }
+
+    resetOverlaySettings() {
+        // Reset all overlay settings to defaults (theo yêu cầu user)
+        document.getElementById('overlay-width').value = 92;  // 92%
+        document.getElementById('overlay-height').value = 60; // 60px
+        document.getElementById('overlay-bg-color').value = '#000000'; // Màu đen
+        document.getElementById('overlay-opacity').value = 0.9; // 90%
+        document.getElementById('overlay-position').value = 'bottom'; // Dưới cùng
+        document.getElementById('overlay-offset').value = 9; // 9px
+        document.getElementById('overlay-color-preset').value = '#000000';
+        
+        // Update displays
+        this.updateOverlayWidthDisplay(92);
+        this.updateOverlayHeightDisplay(60);
+        this.updateOverlayOpacityDisplay(0.9);
+        this.updateOverlayPreview();
+        
+        // Remove overlay from video
+        const videoWrapper = document.getElementById('video-wrapper');
+        if (videoWrapper) {
+            const overlay = videoWrapper.querySelector('.video-overlay-bar');
+            if (overlay) {
+                overlay.remove();
+            }
+        }
+        
+        this.showNotification('Đã reset overlay về mặc định', 'success');
+        console.log('🔄 Overlay settings reset to defaults');
+    }
+
+    getOverlaySettings() {
+        const enabled = document.getElementById('enable-overlay-bar').checked;
+        if (!enabled) return null;
+        
+        return {
+            enabled: true,
+            width: parseInt(document.getElementById('overlay-width').value),
+            height: parseInt(document.getElementById('overlay-height').value),
+            bgColor: document.getElementById('overlay-bg-color').value,
+            opacity: parseFloat(document.getElementById('overlay-opacity').value),
+            position: document.getElementById('overlay-position').value,
+            offset: parseInt(document.getElementById('overlay-offset').value)
+        };
+    }
 }
 
 // Initialize VideoEditor when DOM is loaded
@@ -2643,11 +2881,14 @@ document.addEventListener('DOMContentLoaded', () => {
         console.log('  - forceEnableButton() - Force enable for testing');
         console.log('  - forceUpdateButton() - Force update button state');
         
-        // Initialize subtitle preview
+        // Initialize subtitle preview and overlay defaults
         setTimeout(() => {
             if (window.videoEditor.updateSubtitlePreview) {
                 window.videoEditor.updateSubtitlePreview();
             }
+            
+            // Set overlay default values theo yêu cầu
+            window.videoEditor.resetOverlaySettings();
         }, 100);
     } catch (error) {
         console.error('Failed to initialize VideoEditor:', error);
