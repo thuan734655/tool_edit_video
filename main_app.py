@@ -975,7 +975,7 @@ def combine_video_audio_subtitles(video_path, audio_path, srt_path, output_path,
         return False
 
 def create_overlay_bar_filter(overlay_settings, video_width=1920, video_height=1080):
-    """Tạo FFmpeg filter cho overlay bar"""
+    """Tạo FFmpeg filter cho overlay bar với advanced effects"""
     if not overlay_settings or not overlay_settings.get('enabled'):
         return None
     
@@ -987,11 +987,16 @@ def create_overlay_bar_filter(overlay_settings, video_width=1920, video_height=1
     position = overlay_settings.get('position', 'top')
     offset = overlay_settings.get('offset', 0)
     
-    # Convert hex color to RGB
-    hex_color = bg_color.replace('#', '')
-    r = int(hex_color[0:2], 16)
-    g = int(hex_color[2:4], 16) 
-    b = int(hex_color[4:6], 16)
+    # Get effects properties
+    border_radius = overlay_settings.get('borderRadius', 0)
+    blur = overlay_settings.get('blur', 0)  # Now used for corner fade effect
+    border_width = overlay_settings.get('borderWidth', 0)
+    border_color = overlay_settings.get('borderColor', '#ffffff')
+    enable_shadow = overlay_settings.get('enableShadow', False)
+    shadow_x = overlay_settings.get('shadowX', 2)
+    shadow_y = overlay_settings.get('shadowY', 2)
+    shadow_blur = overlay_settings.get('shadowBlur', 5)
+    shadow_color = overlay_settings.get('shadowColor', '#000000')
     
     # Calculate actual width in pixels
     bar_width = int(video_width * width_percent / 100)
@@ -1011,14 +1016,85 @@ def create_overlay_bar_filter(overlay_settings, video_width=1920, video_height=1
     x_pos = max(0, min(x_pos, video_width - bar_width))
     y_pos = max(0, min(y_pos, video_height - bar_height))
     
-    # Create drawbox filter with opacity
-    # Format: drawbox=x:y:w:h:color@opacity
-    overlay_filter = f"drawbox=x={x_pos}:y={y_pos}:w={bar_width}:h={bar_height}:color={bg_color}@{opacity}:t=fill"
+    # Build filter chain for advanced effects
+    filters = []
     
-    logger.info(f"🎨 Overlay filter: {overlay_filter}")
+    # 1. Draw shadow if enabled
+    if enable_shadow and shadow_blur > 0:
+        shadow_x_pos = x_pos + shadow_x
+        shadow_y_pos = y_pos + shadow_y
+        # Multiple shadow boxes with decreasing opacity for blur effect
+        for i in range(shadow_blur):
+            shadow_opacity = opacity * 0.1 * (shadow_blur - i) / shadow_blur
+            shadow_filter = f"drawbox=x={shadow_x_pos - i}:y={shadow_y_pos - i}:w={bar_width + 2*i}:h={bar_height + 2*i}:color={shadow_color}@{shadow_opacity:.3f}:t=fill"
+            filters.append(shadow_filter)
+    
+    # 2. Draw main overlay bar with corner fade effect
+    if blur > 0:
+        # Create overlay with gradient fade at left and right edges
+        fade_width = min(blur * 2, bar_width // 4)  # Fade zone width
+        
+        # Main center section (full opacity)
+        center_width = bar_width - (2 * fade_width)
+        center_x = x_pos + fade_width
+        if center_width > 0:
+            main_filter = f"drawbox=x={center_x}:y={y_pos}:w={center_width}:h={bar_height}:color={bg_color}@{opacity}:t=fill"
+            filters.append(main_filter)
+        
+        # Left fade gradient
+        for i in range(fade_width):
+            fade_opacity = opacity * (i / fade_width)  # Gradually increase opacity
+            left_x = x_pos + i
+            left_filter = f"drawbox=x={left_x}:y={y_pos}:w=1:h={bar_height}:color={bg_color}@{fade_opacity:.3f}:t=fill"
+            filters.append(left_filter)
+        
+        # Right fade gradient  
+        for i in range(fade_width):
+            fade_opacity = opacity * ((fade_width - i) / fade_width)  # Gradually decrease opacity
+            right_x = x_pos + bar_width - fade_width + i
+            right_filter = f"drawbox=x={right_x}:y={y_pos}:w=1:h={bar_height}:color={bg_color}@{fade_opacity:.3f}:t=fill"
+            filters.append(right_filter)
+            
+        logger.info(f"🌫️ Corner Fade: {fade_width}px on each side")
+    else:
+        # Standard solid overlay bar
+        main_filter = f"drawbox=x={x_pos}:y={y_pos}:w={bar_width}:h={bar_height}:color={bg_color}@{opacity}:t=fill"
+        filters.append(main_filter)
+    
+    # 3. Draw border if enabled
+    if border_width > 0:
+        # Draw 4 border rectangles (top, right, bottom, left)
+        border_filters = [
+            # Top border
+            f"drawbox=x={x_pos}:y={y_pos}:w={bar_width}:h={border_width}:color={border_color}@{opacity}:t=fill",
+            # Right border  
+            f"drawbox=x={x_pos + bar_width - border_width}:y={y_pos}:w={border_width}:h={bar_height}:color={border_color}@{opacity}:t=fill",
+            # Bottom border
+            f"drawbox=x={x_pos}:y={y_pos + bar_height - border_width}:w={bar_width}:h={border_width}:color={border_color}@{opacity}:t=fill",
+            # Left border
+            f"drawbox=x={x_pos}:y={y_pos}:w={border_width}:h={bar_height}:color={border_color}@{opacity}:t=fill"
+        ]
+        filters.extend(border_filters)
+    
+    # 4. Border radius approximation (if needed)
+    if border_radius > 0:
+        # For border radius, we'd need to create a mask or use more complex filters
+        # This is a simplified approach - FFmpeg doesn't have native border-radius
+        # We can add corner masks here if needed
+        logger.info(f"⚠️ Border radius {border_radius}px requested but not fully supported by FFmpeg drawbox")
+    
+    filter_chain = ','.join(filters)
+    
+    logger.info(f"🎨 Enhanced Overlay filter: {filter_chain}")
     logger.info(f"📐 Bar dimensions: {bar_width}x{bar_height} at ({x_pos},{y_pos})")
+    if enable_shadow:
+        logger.info(f"🌫️ Shadow: {shadow_x}px, {shadow_y}px, blur={shadow_blur}px")
+    if border_width > 0:
+        logger.info(f"🔲 Border: {border_width}px, color={border_color}")
+    if blur > 0:
+        logger.info(f"🌀 Corner Fade: {blur}px (left & right edges)")
     
-    return overlay_filter
+    return filter_chain
 
 def analyze_audio_levels(audio_path):
     """Phân tích mức độ âm lượng của file audio với multiple methods"""

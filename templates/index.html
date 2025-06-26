@@ -422,6 +422,86 @@
                                 <small>0% = trong suốt hoàn toàn, 100% = đặc</small>
                             </div>
                             
+                            <div class="overlay-effects-settings">
+                                <label>Hiệu ứng góc và viền:</label>
+                                <div class="effects-controls">
+                                    <div class="effect-group">
+                                        <label>Bo góc (px):</label>
+                                        <div class="size-control">
+                                            <input type="range" id="overlay-border-radius" min="0" max="50" value="0">
+                                            <span id="overlay-border-radius-value">0px</span>
+                                        </div>
+                                        <small>0 = góc vuông, 50 = góc tròn hoàn toàn</small>
+                                    </div>
+                                    <div class="effect-group">
+                                        <label>Làm mờ góc trái/phải (px):</label>
+                                        <div class="size-control">
+                                            <input type="range" id="overlay-blur" min="0" max="20" value="0">
+                                            <span id="overlay-blur-value">0px</span>
+                                        </div>
+                                        <small>0 = góc sắc nét, 20 = fade mờ dần ở 2 góc</small>
+                                    </div>
+                                    <div class="effect-group">
+                                        <label>Độ dày viền (px):</label>
+                                        <div class="size-control">
+                                            <input type="range" id="overlay-border-width" min="0" max="10" value="0">
+                                            <span id="overlay-border-width-value">0px</span>
+                                        </div>
+                                    </div>
+                                    <div class="effect-group">
+                                        <label>Màu viền:</label>
+                                        <div class="color-control">
+                                            <input type="color" id="overlay-border-color" value="#ffffff">
+                                            <select id="overlay-border-color-preset">
+                                                <option value="#ffffff">Trắng</option>
+                                                <option value="#000000">Đen</option>
+                                                <option value="#ff0000">Đỏ</option>
+                                                <option value="#00ff00">Xanh lá</option>
+                                                <option value="#0000ff">Xanh dương</option>
+                                                <option value="#ffff00">Vàng</option>
+                                                <option value="#ff00ff">Tím</option>
+                                                <option value="#00ffff">Cyan</option>
+                                                <option value="#808080">Xám</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <div class="overlay-shadow-settings">
+                                <label>Hiệu ứng đổ bóng:</label>
+                                <div class="shadow-controls">
+                                    <div class="shadow-group">
+                                        <label class="checkbox-label">
+                                            <input type="checkbox" id="overlay-enable-shadow">
+                                            <span class="checkmark"></span>
+                                            Bật đổ bóng
+                                        </label>
+                                    </div>
+                                    <div class="shadow-params" id="overlay-shadow-params" style="display: none;">
+                                        <div class="shadow-param">
+                                            <label>Khoảng cách X (px):</label>
+                                            <input type="number" id="overlay-shadow-x" value="2" min="-20" max="20">
+                                        </div>
+                                        <div class="shadow-param">
+                                            <label>Khoảng cách Y (px):</label>
+                                            <input type="number" id="overlay-shadow-y" value="2" min="-20" max="20">
+                                        </div>
+                                        <div class="shadow-param">
+                                            <label>Độ mờ bóng (px):</label>
+                                            <div class="size-control">
+                                                <input type="range" id="overlay-shadow-blur" min="0" max="20" value="5">
+                                                <span id="overlay-shadow-blur-value">5px</span>
+                                            </div>
+                                        </div>
+                                        <div class="shadow-param">
+                                            <label>Màu bóng:</label>
+                                            <input type="color" id="overlay-shadow-color" value="#000000">
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            
                             <div class="overlay-position-settings">
                                 <label>Vị trí thanh:</label>
                                 <select id="overlay-position">

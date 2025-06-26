@@ -327,6 +327,54 @@ class VideoEditor {
         this.addEventListenerSafely('reset-overlay-btn', 'click', () => {
             this.resetOverlaySettings();
         });
+
+        // Overlay effects controls
+        this.addEventListenerSafely('overlay-border-radius', 'input', (e) => {
+            this.updateOverlayBorderRadiusDisplay(e.target.value);
+            this.updateOverlayPreview();
+        });
+
+        this.addEventListenerSafely('overlay-blur', 'input', (e) => {
+            this.updateOverlayBlurDisplay(e.target.value);
+            this.updateOverlayPreview();
+        });
+
+        this.addEventListenerSafely('overlay-border-width', 'input', (e) => {
+            this.updateOverlayBorderWidthDisplay(e.target.value);
+            this.updateOverlayPreview();
+        });
+
+        this.addEventListenerSafely('overlay-border-color', 'input', () => {
+            this.updateOverlayPreview();
+        });
+
+        this.addEventListenerSafely('overlay-border-color-preset', 'change', (e) => {
+            document.getElementById('overlay-border-color').value = e.target.value;
+            this.updateOverlayPreview();
+        });
+
+        // Shadow controls
+        this.addEventListenerSafely('overlay-enable-shadow', 'change', (e) => {
+            this.toggleOverlayShadowParams(e.target.checked);
+            this.updateOverlayPreview();
+        });
+
+        this.addEventListenerSafely('overlay-shadow-x', 'input', () => {
+            this.updateOverlayPreview();
+        });
+
+        this.addEventListenerSafely('overlay-shadow-y', 'input', () => {
+            this.updateOverlayPreview();
+        });
+
+        this.addEventListenerSafely('overlay-shadow-blur', 'input', (e) => {
+            this.updateOverlayShadowBlurDisplay(e.target.value);
+            this.updateOverlayPreview();
+        });
+
+        this.addEventListenerSafely('overlay-shadow-color', 'input', () => {
+            this.updateOverlayPreview();
+        });
     }
 
     async handleVideoUpload(file) {
@@ -2679,6 +2727,47 @@ class VideoEditor {
         }
     }
 
+    updateOverlayBorderRadiusDisplay(value) {
+        const display = document.getElementById('overlay-border-radius-value');
+        if (display) {
+            display.textContent = `${value}px`;
+        }
+    }
+
+    updateOverlayBlurDisplay(value) {
+        const display = document.getElementById('overlay-blur-value');
+        if (display) {
+            display.textContent = `${value}px`;
+        }
+    }
+
+    updateOverlayBorderWidthDisplay(value) {
+        const display = document.getElementById('overlay-border-width-value');
+        if (display) {
+            display.textContent = `${value}px`;
+        }
+    }
+
+    updateOverlayShadowBlurDisplay(value) {
+        const display = document.getElementById('overlay-shadow-blur-value');
+        if (display) {
+            display.textContent = `${value}px`;
+        }
+    }
+
+    toggleOverlayShadowParams(enabled) {
+        const shadowParams = document.getElementById('overlay-shadow-params');
+        if (shadowParams) {
+            if (enabled) {
+                shadowParams.style.display = 'block';
+                shadowParams.classList.add('show');
+            } else {
+                shadowParams.style.display = 'none';
+                shadowParams.classList.remove('show');
+            }
+        }
+    }
+
     updateOverlayPreview() {
         const overlayBar = document.getElementById('overlay-bar-preview');
         if (!overlayBar) return;
@@ -2691,11 +2780,46 @@ class VideoEditor {
         const position = document.getElementById('overlay-position').value;
         const offset = document.getElementById('overlay-offset').value;
         
-        // Apply styles
+        // Get effects settings
+        const borderRadius = document.getElementById('overlay-border-radius').value;
+        const blur = document.getElementById('overlay-blur').value;
+        const borderWidth = document.getElementById('overlay-border-width').value;
+        const borderColor = document.getElementById('overlay-border-color').value;
+        
+        // Get shadow settings
+        const enableShadow = document.getElementById('overlay-enable-shadow').checked;
+        const shadowX = document.getElementById('overlay-shadow-x').value;
+        const shadowY = document.getElementById('overlay-shadow-y').value;
+        const shadowBlur = document.getElementById('overlay-shadow-blur').value;
+        const shadowColor = document.getElementById('overlay-shadow-color').value;
+        
+        // Apply basic styles
         overlayBar.style.width = `${width}%`;
         overlayBar.style.height = `${height}px`;
-        overlayBar.style.backgroundColor = bgColor;
         overlayBar.style.opacity = opacity;
+        
+        // Apply effects
+        overlayBar.style.borderRadius = `${borderRadius}px`;
+        overlayBar.style.border = borderWidth > 0 ? `${borderWidth}px solid ${borderColor}` : 'none';
+        
+        // Apply corner fade effect (simulate with CSS gradient)
+        if (blur > 0) {
+            const fadePercent = Math.min(blur * 2, 25); // Max 25% fade on each side
+            overlayBar.style.background = `linear-gradient(to right, 
+                transparent 0%, 
+                ${bgColor} ${fadePercent}%, 
+                ${bgColor} ${100 - fadePercent}%, 
+                transparent 100%)`;
+        } else {
+            overlayBar.style.background = bgColor;
+        }
+        
+        // Apply shadow
+        if (enableShadow) {
+            overlayBar.style.boxShadow = `${shadowX}px ${shadowY}px ${shadowBlur}px ${shadowColor}`;
+        } else {
+            overlayBar.style.boxShadow = 'none';
+        }
         
         // Position the bar
         overlayBar.className = 'overlay-bar-preview';
@@ -2715,9 +2839,18 @@ class VideoEditor {
         // Update text content
         const brightness = this.getBrightness(bgColor);
         overlayBar.style.color = brightness > 128 ? '#000000' : '#ffffff';
-        overlayBar.textContent = `Overlay ${width}% × ${height}px`;
         
-        console.log(`🎨 Overlay preview updated: ${width}% × ${height}px, ${bgColor}, ${Math.round(opacity * 100)}%`);
+        // Show effects info in text
+        const effectsInfo = [];
+        if (borderRadius > 0) effectsInfo.push(`r:${borderRadius}px`);
+        if (blur > 0) effectsInfo.push(`fade:${blur}px`);
+        if (borderWidth > 0) effectsInfo.push(`border:${borderWidth}px`);
+        if (enableShadow) effectsInfo.push('shadow');
+        
+        const effectsText = effectsInfo.length > 0 ? ` [${effectsInfo.join(', ')}]` : '';
+        overlayBar.textContent = `Overlay ${width}% × ${height}px${effectsText}`;
+        
+        console.log(`🎨 Overlay preview updated with effects: ${width}% × ${height}px, radius:${borderRadius}px, corner-fade:${blur}px`);
     }
 
     getBrightness(hexColor) {
@@ -2805,10 +2938,29 @@ class VideoEditor {
         document.getElementById('overlay-offset').value = 9; // 9px
         document.getElementById('overlay-color-preset').value = '#000000';
         
+        // Reset effects settings
+        document.getElementById('overlay-border-radius').value = 0;
+        document.getElementById('overlay-blur').value = 0;
+        document.getElementById('overlay-border-width').value = 0;
+        document.getElementById('overlay-border-color').value = '#ffffff';
+        document.getElementById('overlay-border-color-preset').value = '#ffffff';
+        
+        // Reset shadow settings
+        document.getElementById('overlay-enable-shadow').checked = false;
+        document.getElementById('overlay-shadow-x').value = 2;
+        document.getElementById('overlay-shadow-y').value = 2;
+        document.getElementById('overlay-shadow-blur').value = 5;
+        document.getElementById('overlay-shadow-color').value = '#000000';
+        
         // Update displays
         this.updateOverlayWidthDisplay(92);
         this.updateOverlayHeightDisplay(60);
         this.updateOverlayOpacityDisplay(0.9);
+        this.updateOverlayBorderRadiusDisplay(0);
+        this.updateOverlayBlurDisplay(0);
+        this.updateOverlayBorderWidthDisplay(0);
+        this.updateOverlayShadowBlurDisplay(5);
+        this.toggleOverlayShadowParams(false);
         this.updateOverlayPreview();
         
         // Remove overlay from video
@@ -2820,13 +2972,26 @@ class VideoEditor {
             }
         }
         
-        this.showNotification('Đã reset overlay về mặc định', 'success');
-        console.log('🔄 Overlay settings reset to defaults');
+        this.showNotification('Đã reset overlay và effects về mặc định', 'success');
+        console.log('🔄 Overlay settings and effects reset to defaults');
     }
 
     getOverlaySettings() {
         const enabled = document.getElementById('enable-overlay-bar').checked;
         if (!enabled) return null;
+        
+        // Get effects settings
+        const borderRadius = parseInt(document.getElementById('overlay-border-radius').value);
+        const blur = parseInt(document.getElementById('overlay-blur').value);
+        const borderWidth = parseInt(document.getElementById('overlay-border-width').value);
+        const borderColor = document.getElementById('overlay-border-color').value;
+        
+        // Get shadow settings
+        const enableShadow = document.getElementById('overlay-enable-shadow').checked;
+        const shadowX = parseInt(document.getElementById('overlay-shadow-x').value);
+        const shadowY = parseInt(document.getElementById('overlay-shadow-y').value);
+        const shadowBlur = parseInt(document.getElementById('overlay-shadow-blur').value);
+        const shadowColor = document.getElementById('overlay-shadow-color').value;
         
         return {
             enabled: true,
@@ -2835,7 +3000,20 @@ class VideoEditor {
             bgColor: document.getElementById('overlay-bg-color').value,
             opacity: parseFloat(document.getElementById('overlay-opacity').value),
             position: document.getElementById('overlay-position').value,
-            offset: parseInt(document.getElementById('overlay-offset').value)
+            offset: parseInt(document.getElementById('overlay-offset').value),
+            
+            // Effects
+            borderRadius: borderRadius,
+            blur: blur,
+            borderWidth: borderWidth,
+            borderColor: borderColor,
+            
+            // Shadow
+            enableShadow: enableShadow,
+            shadowX: shadowX,
+            shadowY: shadowY,
+            shadowBlur: shadowBlur,
+            shadowColor: shadowColor
         };
     }
 }

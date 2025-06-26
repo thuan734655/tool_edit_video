@@ -2045,4 +2045,205 @@ body::-webkit-scrollbar-thumb:hover {
 .overlay-preview-section.show {
     display: block;
     animation: slideDown 0.3s ease;
+}
+
+/* Overlay Effects Settings */
+.overlay-effects-settings, .overlay-shadow-settings {
+    margin-top: 15px;
+    padding-top: 15px;
+    border-top: 1px solid #404040;
+}
+
+.overlay-effects-settings label, .overlay-shadow-settings label {
+    color: #00d4ff;
+    font-weight: 600;
+    font-size: 14px;
+    margin-bottom: 10px;
+    display: block;
+}
+
+.effects-controls, .shadow-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.effect-group, .shadow-group {
+    background: rgba(64, 64, 64, 0.3);
+    padding: 12px;
+    border-radius: 6px;
+    border: 1px solid #505050;
+}
+
+.effect-group label, .shadow-group label {
+    color: #cccccc !important;
+    font-weight: 500 !important;
+    font-size: 13px !important;
+    margin-bottom: 6px !important;
+}
+
+.effect-group .size-control, .effect-group .color-control {
+    margin-top: 8px;
+}
+
+.effect-group small {
+    color: #888888;
+    font-size: 11px;
+    margin-top: 4px;
+    display: block;
+}
+
+/* Shadow Parameters */
+.shadow-params {
+    margin-top: 10px;
+    padding: 10px;
+    background: rgba(0, 0, 0, 0.2);
+    border-radius: 4px;
+    border: 1px solid #303030;
+    display: none;
+}
+
+.shadow-params.show {
+    display: block;
+    animation: shadowSlideDown 0.3s ease;
+}
+
+.shadow-param {
+    margin-bottom: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.shadow-param:last-child {
+    margin-bottom: 0;
+}
+
+.shadow-param label {
+    color: #aaaaaa;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+.shadow-param input[type="number"] {
+    width: 100%;
+    padding: 6px 8px;
+    background: #303030;
+    border: 1px solid #505050;
+    border-radius: 4px;
+    color: white;
+    font-size: 12px;
+}
+
+.shadow-param input[type="number"]:focus {
+    outline: none;
+    border-color: #00d4ff;
+    box-shadow: 0 0 0 2px rgba(0, 212, 255, 0.2);
+}
+
+.shadow-param input[type="color"] {
+    width: 100%;
+    height: 30px;
+    background: transparent;
+    border: 1px solid #505050;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+/* Enhanced Range Sliders for Effects */
+.effect-group .size-control input[type="range"],
+.shadow-param .size-control input[type="range"] {
+    width: 100%;
+    height: 6px;
+    background: #404040;
+    border-radius: 3px;
+    outline: none;
+    margin: 8px 0;
+    -webkit-appearance: none;
+}
+
+.effect-group .size-control input[type="range"]::-webkit-slider-thumb,
+.shadow-param .size-control input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    background: linear-gradient(135deg, #00d4ff, #0099cc);
+    border-radius: 50%;
+    cursor: pointer;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
+    transition: all 0.3s ease;
+}
+
+.effect-group .size-control input[type="range"]::-webkit-slider-thumb:hover,
+.shadow-param .size-control input[type="range"]::-webkit-slider-thumb:hover {
+    transform: scale(1.2);
+    box-shadow: 0 0 0 4px rgba(0, 212, 255, 0.3);
+}
+
+.effect-group .size-control input[type="range"]::-moz-range-thumb,
+.shadow-param .size-control input[type="range"]::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+    background: linear-gradient(135deg, #00d4ff, #0099cc);
+    border-radius: 50%;
+    border: none;
+    cursor: pointer;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
+}
+
+/* Value Display */
+.effect-group .size-control span,
+.shadow-param .size-control span {
+    color: #00d4ff;
+    font-weight: 600;
+    font-size: 12px;
+    min-width: 35px;
+    text-align: center;
+    display: inline-block;
+}
+
+/* Enhanced Color Controls for Effects */
+.effect-group .color-control {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.effect-group .color-control input[type="color"] {
+    width: 100%;
+    height: 35px;
+    background: transparent;
+    border: 2px solid #505050;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: border-color 0.3s ease;
+}
+
+.effect-group .color-control input[type="color"]:hover {
+    border-color: #00d4ff;
+}
+
+.effect-group .color-control select {
+    width: 100%;
+    padding: 6px 10px;
+    background: #404040;
+    border: 1px solid #606060;
+    border-radius: 4px;
+    color: white;
+    font-size: 12px;
+}
+
+/* Animation for showing shadow controls */
+@keyframes shadowSlideDown {
+    from {
+        opacity: 0;
+        max-height: 0;
+        transform: translateY(-10px);
+    }
+    to {
+        opacity: 1;
+        max-height: 200px;
+        transform: translateY(0);
+    }
 } 
