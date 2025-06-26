@@ -10,8 +10,10 @@ class VideoEditor {
         this.isResizing = false;
         this.snapToGrid = false;
         this.taskCompleted = false; // Flag to reduce polling for completed tasks
+        this.availableVoices = []; // Store loaded voices from API
         this.initializeEventListeners();
         this.checkGPUStatus();
+        this.loadAvailableVoices(); // Load TTS voices
         this.startStatusPolling();
     }
 
@@ -374,6 +376,19 @@ class VideoEditor {
 
         this.addEventListenerSafely('overlay-shadow-color', 'input', () => {
             this.updateOverlayPreview();
+        });
+
+        // Voice selection controls
+        this.addEventListenerSafely('voice-selector', 'change', (e) => {
+            this.updateVoiceSelection(e.target.value);
+        });
+
+        this.addEventListenerSafely('voice-provider-filter', 'change', () => {
+            this.filterVoices();
+        });
+
+        this.addEventListenerSafely('voice-language-filter', 'change', () => {
+            this.filterVoices();
         });
     }
 
@@ -3055,6 +3070,282 @@ class VideoEditor {
             shadowY: shadowY,
             shadowBlur: shadowBlur,
             shadowColor: shadowColor
+        };
+    }
+
+    // ========================================
+    // TTS Voice Management
+    // ========================================
+
+    async loadAvailableVoices() {
+        try {
+            console.log('🎤 Loading available TTS voices...');
+            const response = await fetch('/api/voices');
+            
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+            }
+            
+            const data = await response.json();
+            console.log(`✅ Loaded ${data.total_voices} voices from ${data.providers.length} providers`);
+            
+            this.availableVoices = data.voices || [];
+            this.populateVoiceSelector();
+            this.updateVoiceInfo(data);
+            
+        } catch (error) {
+            console.error('❌ Failed to load voices:', error);
+            this.showNotification('Không thể tải danh sách giọng đọc', 'error');
+            
+            // Fallback to basic voice selection
+            this.setupFallbackVoiceSelector();
+        }
+    }
+
+    populateVoiceSelector() {
+        const selector = document.getElementById('voice-selector');
+        if (!selector) return;
+
+        // Clear existing options
+        selector.innerHTML = '';
+
+        // Group voices by provider
+        const voicesByProvider = {};
+        
+        this.availableVoices.forEach(voice => {
+            const provider = voice.provider;
+            if (!voicesByProvider[provider]) {
+                voicesByProvider[provider] = [];
+            }
+            voicesByProvider[provider].push(voice);
+        });
+
+        // Add provider groups
+        const providerOrder = ['gtts', 'edge_tts', 'openai_tts', 'elevenlabs', 'google_tts', 'azure_tts'];
+        const providerNames = {
+            'gtts': '🆓 gTTS (Google Text-to-Speech)',
+            'edge_tts': '🆓 Edge TTS (Microsoft)',
+            'openai_tts': '🟡 OpenAI TTS (Premium)',
+            'elevenlabs': '🟠 ElevenLabs (Ultra Premium)',
+            'google_tts': '🟡 Google Cloud TTS (Premium)',
+            'azure_tts': '🟡 Azure Cognitive Services (Premium)'
+        };
+
+        // Add default option
+        const defaultOption = document.createElement('option');
+        defaultOption.value = '';
+        defaultOption.textContent = '🎤 Chọn giọng đọc...';
+        selector.appendChild(defaultOption);
+
+        // Add voices grouped by provider
+        providerOrder.forEach(provider => {
+            const voices = voicesByProvider[provider];
+            if (!voices || voices.length === 0) return;
+
+            // Create optgroup for this provider
+            const optgroup = document.createElement('optgroup');
+            optgroup.label = providerNames[provider] || provider.toUpperCase();
+            
+            // Sort voices by language, then by name
+            voices.sort((a, b) => {
+                if (a.language !== b.language) {
+                    return a.language.localeCompare(b.language);
+                }
+                return a.name.localeCompare(b.name);
+            });
+
+            voices.forEach(voice => {
+                const option = document.createElement('option');
+                option.value = voice.id;
+                option.dataset.provider = voice.provider;
+                option.dataset.language = voice.language;
+                option.dataset.quality = voice.quality;
+                
+                // Create display text with language flag and quality indicator
+                const languageFlags = {
+                    'vi': '🇻🇳', 'en': '🇺🇸', 'zh': '🇨🇳', 'ja': '🇯🇵', 'ko': '🇰🇷',
+                    'th': '🇹🇭', 'fr': '🇫🇷', 'es': '🇪🇸', 'de': '🇩🇪', 'ru': '🇷🇺',
+                    'it': '🇮🇹', 'pt': '🇵🇹', 'ar': '🇸🇦', 'hi': '🇮🇳', 'tr': '🇹🇷',
+                    'pl': '🇵🇱', 'nl': '🇳🇱', 'sv': '🇸🇪', 'da': '🇩🇰', 'no': '🇳🇴', 'fi': '🇫🇮'
+                };
+                
+                const qualityIcons = {
+                    'standard': '🔵',
+                    'premium': '🟡',
+                    'ultra': '🟠'
+                };
+                
+                const flag = languageFlags[voice.language] || '🌍';
+                const qualityIcon = qualityIcons[voice.quality] || '⚪';
+                
+                option.textContent = `${flag} ${qualityIcon} ${voice.name}`;
+                optgroup.appendChild(option);
+            });
+
+            selector.appendChild(optgroup);
+        });
+
+        // Select a good default voice (Vietnamese gTTS or first available)
+        const vietnameseGtts = this.availableVoices.find(v => v.language === 'vi' && v.provider === 'gtts');
+        const firstVietnamese = this.availableVoices.find(v => v.language === 'vi');
+        const defaultVoice = vietnameseGtts || firstVietnamese || this.availableVoices[0];
+        
+        if (defaultVoice) {
+            selector.value = defaultVoice.id;
+            this.updateVoiceSelection(defaultVoice.id);
+        }
+
+        console.log(`✅ Voice selector populated with ${this.availableVoices.length} voices`);
+    }
+
+    filterVoices() {
+        const providerFilter = document.getElementById('voice-provider-filter').value;
+        const languageFilter = document.getElementById('voice-language-filter').value;
+        const selector = document.getElementById('voice-selector');
+        
+        if (!selector) return;
+
+        // Get current selection
+        const currentValue = selector.value;
+        let filteredVoices = [...this.availableVoices];
+
+        // Apply filters
+        if (providerFilter) {
+            filteredVoices = filteredVoices.filter(v => v.provider === providerFilter);
+        }
+        
+        if (languageFilter) {
+            filteredVoices = filteredVoices.filter(v => v.language === languageFilter);
+        }
+
+        // Temporarily store filtered voices
+        const originalVoices = this.availableVoices;
+        this.availableVoices = filteredVoices;
+        
+        // Repopulate selector
+        this.populateVoiceSelector();
+        
+        // Restore original voices list
+        this.availableVoices = originalVoices;
+        
+        // Try to restore selection if it's still available
+        if (currentValue && [...selector.options].some(opt => opt.value === currentValue)) {
+            selector.value = currentValue;
+        }
+
+        // Update info
+        const voiceInfo = document.getElementById('voice-info');
+        if (voiceInfo) {
+            const total = filteredVoices.length;
+            const providers = [...new Set(filteredVoices.map(v => v.provider))].length;
+            voiceInfo.textContent = `Hiển thị ${total} giọng đọc từ ${providers} provider(s)`;
+        }
+    }
+
+    updateVoiceSelection(voiceId) {
+        if (!voiceId) return;
+
+        const voice = this.availableVoices.find(v => v.id === voiceId);
+        if (!voice) return;
+
+        console.log(`🎤 Selected voice: ${voice.name} (${voice.provider})`);
+        
+        // Update voice info display
+        const voiceInfo = document.getElementById('voice-info');
+        if (voiceInfo) {
+            const providerLabels = {
+                'gtts': '🆓 gTTS',
+                'edge_tts': '🆓 Edge TTS',
+                'openai_tts': '🟡 OpenAI',
+                'elevenlabs': '🟠 ElevenLabs',
+                'google_tts': '🟡 Google Cloud',
+                'azure_tts': '🟡 Azure'
+            };
+            
+            const providerLabel = providerLabels[voice.provider] || voice.provider.toUpperCase();
+            voiceInfo.innerHTML = `
+                <strong>${voice.name}</strong> - ${providerLabel}<br>
+                <small>${voice.description}</small>
+            `;
+        }
+
+        // Store selected voice for use in voice generation
+        this.selectedVoice = voice;
+    }
+
+    updateVoiceInfo(data) {
+        const voiceInfo = document.getElementById('voice-info');
+        if (voiceInfo && data) {
+            const freeVoices = data.voices.filter(v => 
+                v.provider === 'gtts' || v.provider === 'edge_tts'
+            ).length;
+            
+            voiceInfo.innerHTML = `
+                🎤 <strong>${data.total_voices}</strong> giọng đọc từ <strong>${data.providers.length}</strong> provider
+                <br><small>🆓 ${freeVoices} miễn phí | 🟡🟠 ${data.total_voices - freeVoices} premium</small>
+            `;
+        }
+    }
+
+    setupFallbackVoiceSelector() {
+        const selector = document.getElementById('voice-selector');
+        if (!selector) return;
+
+        console.log('⚠️ Using fallback voice selector');
+        
+        selector.innerHTML = `
+            <option value="">🎤 Chọn giọng đọc...</option>
+            <optgroup label="🆓 Miễn phí">
+                <option value="vi-VN-HoaiMyNeural">🇻🇳 🔵 Hoài My (Nữ) - Edge TTS</option>
+                <option value="vi-VN-NamMinhNeural">🇻🇳 🔵 Nam Minh (Nam) - Edge TTS</option>
+                <option value="vi">🇻🇳 🔵 gTTS Tiếng Việt - gTTS</option>
+                <option value="en">🇺🇸 🔵 gTTS English - gTTS</option>
+            </optgroup>
+        `;
+
+        // Set default
+        selector.value = 'vi';
+        
+        const voiceInfo = document.getElementById('voice-info');
+        if (voiceInfo) {
+            voiceInfo.textContent = 'Đang sử dụng chế độ fallback. Vui lòng tải lại trang.';
+        }
+    }
+
+    // Update getSpeechSettings to use selected voice
+    getSpeechSettings() {
+        // Get selected voice from new selector
+        const voiceSelector = document.getElementById('voice-selector');
+        const speechRate = document.getElementById('speech-rate').value;
+        const voiceVolume = document.getElementById('voice-volume').value;
+        
+        let selectedVoiceId = '';
+        let voiceType = 'female'; // default fallback
+        let language = 'vi'; // default fallback
+        
+        if (voiceSelector && voiceSelector.value) {
+            selectedVoiceId = voiceSelector.value;
+            
+            // Find voice details from available voices
+            if (this.selectedVoice) {
+                voiceType = this.selectedVoice.gender || 'female';
+                language = this.selectedVoice.language || 'vi';
+            }
+        } else {
+            // Fallback to old selectors if available
+            const languageSelect = document.getElementById('voice-language');
+            const typeSelect = document.getElementById('voice-type');
+            
+            if (languageSelect) language = languageSelect.value || 'vi';
+            if (typeSelect) voiceType = typeSelect.value || 'female';
+        }
+
+        return {
+            language: language,
+            voice: voiceType,
+            voice_id: selectedVoiceId, // NEW: specific voice ID
+            rate: parseFloat(speechRate),
+            volume: parseInt(voiceVolume)
         };
     }
 }

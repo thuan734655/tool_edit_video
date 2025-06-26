@@ -63,7 +63,8 @@ processing_tasks = {}  # Track processing status
 
 class TTSProvider(Enum):
     EDGE_TTS = "edge_tts"
-    GOOGLE_TTS = "google_tts" 
+    GTTS = "gtts"  # Google Text-to-Speech (Free)
+    GOOGLE_TTS = "google_tts"  # Google Cloud TTS (Premium)
     OPENAI_TTS = "openai_tts"
     ELEVENLABS = "elevenlabs"
     AZURE_TTS = "azure_tts"
@@ -153,6 +154,63 @@ class TTSManager:
             Voice("vi-VN-HoaiMyNeural", "Azure Hoài My", "vi", "female", TTSProvider.AZURE_TTS, quality="premium", description="Azure Cognitive Services Vietnamese"),
             Voice("en-US-AriaNeural", "Azure Aria", "en", "female", TTSProvider.AZURE_TTS, quality="premium", description="Azure Cognitive Services English"),
         ]
+        
+        # gTTS (Google Text-to-Speech) - Free with many languages
+        self.voices[TTSProvider.GTTS] = [
+            # Vietnamese
+            Voice("vi", "gTTS Tiếng Việt", "vi", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Vietnamese (Free)"),
+            
+            # English variants
+            Voice("en", "gTTS English (US)", "en", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech US English (Free)"),
+            Voice("en-us", "gTTS English (US)", "en", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech US English (Free)"),
+            Voice("en-uk", "gTTS English (UK)", "en", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech UK English (Free)"),
+            Voice("en-au", "gTTS English (AU)", "en", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Australian English (Free)"),
+            Voice("en-ca", "gTTS English (CA)", "en", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Canadian English (Free)"),
+            Voice("en-in", "gTTS English (IN)", "en", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Indian English (Free)"),
+            
+            # Chinese variants
+            Voice("zh", "gTTS 中文 (普通话)", "zh", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Chinese Mandarin (Free)"),
+            Voice("zh-cn", "gTTS 中文 (大陆)", "zh", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Chinese Mainland (Free)"),
+            Voice("zh-tw", "gTTS 中文 (台灣)", "zh", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Chinese Taiwan (Free)"),
+            
+            # Japanese
+            Voice("ja", "gTTS 日本語", "ja", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Japanese (Free)"),
+            
+            # Korean
+            Voice("ko", "gTTS 한국어", "ko", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Korean (Free)"),
+            
+            # Thai
+            Voice("th", "gTTS ไทย", "th", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Thai (Free)"),
+            
+            # French variants
+            Voice("fr", "gTTS Français (FR)", "fr", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech French France (Free)"),
+            Voice("fr-ca", "gTTS Français (CA)", "fr", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech French Canada (Free)"),
+            
+            # Spanish variants
+            Voice("es", "gTTS Español (ES)", "es", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Spanish Spain (Free)"),
+            Voice("es-mx", "gTTS Español (MX)", "es", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Spanish Mexico (Free)"),
+            Voice("es-us", "gTTS Español (US)", "es", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Spanish US (Free)"),
+            
+            # German variants
+            Voice("de", "gTTS Deutsch (DE)", "de", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech German Germany (Free)"),
+            Voice("de-at", "gTTS Deutsch (AT)", "de", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech German Austria (Free)"),
+            
+            # Additional popular languages
+            Voice("ru", "gTTS Русский", "ru", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Russian (Free)"),
+            Voice("it", "gTTS Italiano", "it", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Italian (Free)"),
+            Voice("pt", "gTTS Português (BR)", "pt", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Portuguese Brazil (Free)"),
+            Voice("pt-br", "gTTS Português (BR)", "pt", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Portuguese Brazil (Free)"),
+            Voice("pt-pt", "gTTS Português (PT)", "pt", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Portuguese Portugal (Free)"),
+            Voice("nl", "gTTS Nederlands", "nl", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Dutch (Free)"),
+            Voice("ar", "gTTS العربية", "ar", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Arabic (Free)"),
+            Voice("hi", "gTTS हिंदी", "hi", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Hindi (Free)"),
+            Voice("tr", "gTTS Türkçe", "tr", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Turkish (Free)"),
+            Voice("pl", "gTTS Polski", "pl", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Polish (Free)"),
+            Voice("sv", "gTTS Svenska", "sv", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Swedish (Free)"),
+            Voice("da", "gTTS Dansk", "da", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Danish (Free)"),
+            Voice("no", "gTTS Norsk", "no", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Norwegian (Free)"),
+            Voice("fi", "gTTS Suomi", "fi", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Finnish (Free)"),
+        ]
 
     def get_available_voices(self, language: str = None, provider: TTSProvider = None) -> List[Voice]:
         """Get available voices with optional filtering"""
@@ -188,6 +246,8 @@ class TTSManager:
         try:
             if voice.provider == TTSProvider.EDGE_TTS:
                 return await self._generate_edge_tts(text, voice, output_path, speed)
+            elif voice.provider == TTSProvider.GTTS:
+                return await self._generate_gtts(text, voice, output_path, speed)
             elif voice.provider == TTSProvider.OPENAI_TTS:
                 return await self._generate_openai_tts(text, voice, output_path, speed)
             elif voice.provider == TTSProvider.ELEVENLABS:
@@ -319,6 +379,76 @@ class TTSManager:
             
         except Exception as e:
             logger.error(f"Google TTS error: {e}")
+            return False
+    
+    async def _generate_gtts(self, text: str, voice: Voice, output_path: str, speed: float) -> bool:
+        """Generate speech using gTTS (Google Text-to-Speech) - Free"""
+        try:
+            from gtts import gTTS
+            import tempfile
+            import asyncio
+            import subprocess
+            
+            # gTTS doesn't support speed control natively, but we can mention it
+            logger.debug(f"gTTS generating: '{text[:50]}...' in {voice.id} (speed: {speed}x)")
+            
+            # Create gTTS object
+            tts = gTTS(text=text, lang=voice.id, slow=False)
+            
+            # gTTS outputs MP3, so we need a temp file
+            with tempfile.NamedTemporaryFile(suffix='.mp3', delete=False) as temp_mp3:
+                temp_mp3_path = temp_mp3.name
+            
+            # Run gTTS in thread to avoid blocking
+            def generate_mp3():
+                tts.save(temp_mp3_path)
+            
+            # Execute in thread since gTTS is synchronous
+            await asyncio.get_event_loop().run_in_executor(None, generate_mp3)
+            
+            # Convert MP3 to WAV using FFmpeg (to match expected output format)
+            if output_path.endswith('.wav'):
+                convert_cmd = [
+                    'ffmpeg', '-i', temp_mp3_path,
+                    '-acodec', 'pcm_s16le', '-ar', '44100', '-ac', '2',
+                    output_path, '-y'
+                ]
+                
+                # Apply speed adjustment if needed (since gTTS doesn't support it)
+                if speed != 1.0:
+                    convert_cmd = [
+                        'ffmpeg', '-i', temp_mp3_path,
+                        '-filter:a', f'atempo={speed}',
+                        '-acodec', 'pcm_s16le', '-ar', '44100', '-ac', '2',
+                        output_path, '-y'
+                    ]
+                
+                result = subprocess.run(convert_cmd, capture_output=True, text=True)
+                
+                if result.returncode != 0:
+                    logger.error(f"gTTS MP3 to WAV conversion failed: {result.stderr}")
+                    # Fallback: just copy the MP3 if conversion fails
+                    import shutil
+                    shutil.copy2(temp_mp3_path, output_path.replace('.wav', '.mp3'))
+            else:
+                # Output is MP3, just copy
+                import shutil
+                shutil.copy2(temp_mp3_path, output_path)
+            
+            # Cleanup temp file
+            try:
+                import os
+                os.unlink(temp_mp3_path)
+            except:
+                pass
+            
+            return True
+            
+        except ImportError:
+            logger.error("gTTS not installed. Run: pip install gtts")
+            return False
+        except Exception as e:
+            logger.error(f"gTTS error: {e}")
             return False
     
     async def _generate_azure_tts(self, text: str, voice: Voice, output_path: str, speed: float) -> bool:

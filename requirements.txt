@@ -13,6 +13,7 @@ accelerate==0.24.1
 
 # Text-to-Speech
 edge-tts==6.1.12
+gtts==2.5.1
 
 # Video/Audio Processing with NumPy 1.x compatibility
 ffmpeg-python==0.2.0

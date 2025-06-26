@@ -105,25 +105,51 @@
                         
                         <div class="quick-settings">
                             <div class="setting-row">
-                                <label>Ngôn ngữ lồng tiếng:</label>
-                                <select id="voice-language" style="width: 100%;">
-                                    <option value="vi">🇻🇳 Tiếng Việt</option>
-                                    <option value="en">🇺🇸 English</option>
-                                    <option value="zh">🇨🇳 中文</option>
-                                    <option value="ja">🇯🇵 日本語</option>
-                                    <option value="ko">🇰🇷 한국어</option>
-                                    <option value="th">🇹🇭 ไทย</option>
-                                    <option value="fr">🇫🇷 Français</option>
-                                    <option value="es">🇪🇸 Español</option>
-                                    <option value="de">🇩🇪 Deutsch</option>
+                                <label>Chọn giọng đọc AI:</label>
+                                <select id="voice-selector" style="width: 100%; font-size: 14px;">
+                                    <option value="">🔄 Đang tải giọng đọc...</option>
                                 </select>
+                                <small id="voice-info" style="display: block; margin-top: 5px; color: #666; font-size: 12px;">
+                                    Chọn từ 60+ giọng đọc AI chất lượng cao
+                                </small>
                             </div>
                             <div class="setting-row">
-                                <label>Giọng nói:</label>
-                                <select id="voice-type" style="width: 100%;">
-                                    <option value="female">🎤 Nữ (HoaiMy)</option>
-                                    <option value="male">🎤 Nam (NamMinh)</option>
-                                </select>
+                                <label>Lọc theo:</label>
+                                <div style="display: flex; gap: 10px; align-items: center;">
+                                    <select id="voice-provider-filter" style="flex: 1;">
+                                        <option value="">🎤 Tất cả providers</option>
+                                        <option value="gtts">🆓 gTTS (Miễn phí)</option>
+                                        <option value="edge_tts">🆓 Edge TTS (Miễn phí)</option>
+                                        <option value="openai_tts">🟡 OpenAI (Premium)</option>
+                                        <option value="elevenlabs">🟠 ElevenLabs (Ultra)</option>
+                                        <option value="google_tts">🟡 Google Cloud (Premium)</option>
+                                        <option value="azure_tts">🟡 Azure (Premium)</option>
+                                    </select>
+                                    <select id="voice-language-filter" style="flex: 1;">
+                                        <option value="">🌍 Tất cả ngôn ngữ</option>
+                                        <option value="vi">🇻🇳 Tiếng Việt</option>
+                                        <option value="en">🇺🇸 English</option>
+                                        <option value="zh">🇨🇳 中文</option>
+                                        <option value="ja">🇯🇵 日本語</option>
+                                        <option value="ko">🇰🇷 한국어</option>
+                                        <option value="th">🇹🇭 ไทย</option>
+                                        <option value="fr">🇫🇷 Français</option>
+                                        <option value="es">🇪🇸 Español</option>
+                                        <option value="de">🇩🇪 Deutsch</option>
+                                        <option value="ru">🇷🇺 Русский</option>
+                                        <option value="it">🇮🇹 Italiano</option>
+                                        <option value="pt">🇵🇹 Português</option>
+                                        <option value="ar">🇸🇦 العربية</option>
+                                        <option value="hi">🇮🇳 हिंदी</option>
+                                        <option value="tr">🇹🇷 Türkçe</option>
+                                        <option value="pl">🇵🇱 Polski</option>
+                                        <option value="nl">🇳🇱 Nederlands</option>
+                                        <option value="sv">🇸🇪 Svenska</option>
+                                        <option value="da">🇩🇰 Dansk</option>
+                                        <option value="no">🇳🇴 Norsk</option>
+                                        <option value="fi">🇫🇮 Suomi</option>
+                                    </select>
+                                </div>
                             </div>
                         </div>
 
