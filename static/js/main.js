@@ -577,6 +577,7 @@ class VideoEditor {
                     speech_rate: speechSettings.rate,
                     language: speechSettings.language,
                     voice_type: speechSettings.voice,
+                    voice_id: speechSettings.voice_id,  // CRITICAL: Send selected voice ID to backend
                     voice_volume: speechSettings.volume,  // FIXED: Added missing voice_volume
                     use_timeline: true // Flag to indicate using timeline data
                 })
@@ -631,6 +632,7 @@ class VideoEditor {
                     speech_rate: speechSettings.rate,
                     language: speechSettings.language,
                     voice_type: speechSettings.voice,
+                    voice_id: speechSettings.voice_id,  // CRITICAL: Send selected voice ID to backend
                     voice_volume: speechSettings.volume,  // FIXED: Added missing voice_volume
                     use_original: true // Use original SRT file
                 })
@@ -2577,6 +2579,7 @@ class VideoEditor {
                     speech_rate: speechSettings.rate,
                     language: speechSettings.language,
                     voice_type: speechSettings.voice,
+                    voice_id: speechSettings.voice_id,  // CRITICAL: Send selected voice ID to backend
                     voice_volume: speechSettings.volume,  // FIXED: Added missing voice_volume
                     use_timeline: selectedSource === 'timeline',
                     use_original: selectedSource === 'original',
@@ -3120,10 +3123,10 @@ class VideoEditor {
             voicesByProvider[provider].push(voice);
         });
 
-        // Add provider groups
+        // Add provider groups - gTTS first (ưu tiên giọng nữ miền Bắc)
         const providerOrder = ['gtts', 'edge_tts', 'openai_tts', 'elevenlabs', 'google_tts', 'azure_tts'];
         const providerNames = {
-            'gtts': '🆓 gTTS (Google Text-to-Speech)',
+            'gtts': '🆓 gTTS (Google Text-to-Speech) - Ưu tiên',
             'edge_tts': '🆓 Edge TTS (Microsoft)',
             'openai_tts': '🟡 OpenAI TTS (Premium)',
             'elevenlabs': '🟠 ElevenLabs (Ultra Premium)',
@@ -3185,10 +3188,11 @@ class VideoEditor {
             selector.appendChild(optgroup);
         });
 
-        // Select a good default voice (Vietnamese gTTS or first available)
-        const vietnameseGtts = this.availableVoices.find(v => v.language === 'vi' && v.provider === 'gtts');
+        // Select a good default voice (Vietnamese gTTS female preferred)
+        const vietnameseGtts = this.availableVoices.find(v => v.language === 'vi' && v.provider === 'gtts' && v.gender === 'female');
+        const vietnameseGttsAny = this.availableVoices.find(v => v.language === 'vi' && v.provider === 'gtts');
         const firstVietnamese = this.availableVoices.find(v => v.language === 'vi');
-        const defaultVoice = vietnameseGtts || firstVietnamese || this.availableVoices[0];
+        const defaultVoice = vietnameseGtts || vietnameseGttsAny || firstVietnamese || this.availableVoices[0];
         
         if (defaultVoice) {
             selector.value = defaultVoice.id;
@@ -3295,15 +3299,15 @@ class VideoEditor {
         
         selector.innerHTML = `
             <option value="">🎤 Chọn giọng đọc...</option>
-            <optgroup label="🆓 Miễn phí">
+            <optgroup label="🆓 Miễn phí - Ưu tiên gTTS">
+                <option value="vi">🇻🇳 🔵 gTTS Tiếng Việt (Miền Bắc) - gTTS [KHUYẾN NGHỊ]</option>
                 <option value="vi-VN-HoaiMyNeural">🇻🇳 🔵 Hoài My (Nữ) - Edge TTS</option>
                 <option value="vi-VN-NamMinhNeural">🇻🇳 🔵 Nam Minh (Nam) - Edge TTS</option>
-                <option value="vi">🇻🇳 🔵 gTTS Tiếng Việt - gTTS</option>
                 <option value="en">🇺🇸 🔵 gTTS English - gTTS</option>
             </optgroup>
         `;
 
-        // Set default
+        // Set default to gTTS Vietnamese
         selector.value = 'vi';
         
         const voiceInfo = document.getElementById('voice-info');

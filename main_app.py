@@ -158,7 +158,7 @@ class TTSManager:
         # gTTS (Google Text-to-Speech) - Free with many languages
         self.voices[TTSProvider.GTTS] = [
             # Vietnamese
-            Voice("vi", "gTTS Tiếng Việt", "vi", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Vietnamese (Free)"),
+            Voice("vi", "gTTS Tiếng Việt (Miền Bắc)", "vi", "female", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech Vietnamese miền Bắc (Free)"),
             
             # English variants
             Voice("en", "gTTS English (US)", "en", "neutral", TTSProvider.GTTS, quality="standard", description="Google Text-to-Speech US English (Free)"),
@@ -665,8 +665,12 @@ def generate_voice_internal(task_id, segments, language, voice_type, speech_rate
             # Use specific voice ID if provided
             selected_voice = tts_manager.get_voice_by_id(voice_id)
             if not selected_voice:
-                logger.warning(f"Voice ID {voice_id} not found, using default")
-                selected_voice = tts_manager.get_available_voices(language, TTSProvider.EDGE_TTS)[0]
+                logger.warning(f"Voice ID {voice_id} not found, finding suitable voice for language {language}")
+                # Don't force Edge TTS - find the best available voice for the language
+                available_voices = tts_manager.get_available_voices(language)
+                if not available_voices:
+                    available_voices = tts_manager.get_available_voices('vi')
+                selected_voice = available_voices[0] if available_voices else None
         else:
             # Get voices by language and gender
             available_voices = tts_manager.get_available_voices(language)
@@ -1863,8 +1867,12 @@ def generate_voice(task_id):
                 # Use specific voice ID if provided
                 selected_voice = tts_manager.get_voice_by_id(voice_id)
                 if not selected_voice:
-                    logger.warning(f"Voice ID {voice_id} not found, using default")
-                    selected_voice = tts_manager.get_available_voices(language, TTSProvider.EDGE_TTS)[0]
+                    logger.warning(f"Voice ID {voice_id} not found, finding suitable voice for language {language}")
+                    # Don't force Edge TTS - find the best available voice for the language
+                    available_voices = tts_manager.get_available_voices(language)
+                    if not available_voices:
+                        available_voices = tts_manager.get_available_voices('vi')
+                    selected_voice = available_voices[0] if available_voices else None
             else:
                 # Get voices by language and gender
                 available_voices = tts_manager.get_available_voices(language)
