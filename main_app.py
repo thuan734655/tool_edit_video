@@ -7,6 +7,7 @@ Tính năng: Whisper AI, Edge TTS, Timeline Editor, Multi-language Support
 
 from flask import Flask, request, jsonify, render_template, send_file, send_from_directory
 from flask_cors import CORS
+from flask_ngrok import run_with_ngrok
 import whisper
 import torch
 import os
@@ -35,11 +36,12 @@ logger = logging.getLogger(__name__)
 
 app = Flask(__name__)
 CORS(app)
+run_with_ngrok(app)  # Add this line for Colab
 
-# Cấu hình ứng dụng
-UPLOAD_FOLDER = 'uploads'
-OUTPUT_FOLDER = 'outputs'
-TEMP_FOLDER = 'temp'
+# Cấu hình ứng dụng for Colab
+UPLOAD_FOLDER = '/content/uploads'
+OUTPUT_FOLDER = '/content/outputs'
+TEMP_FOLDER = '/content/temp'
 ALLOWED_VIDEO_EXTENSIONS = {'mp4', 'avi', 'mov', 'mkv', 'webm', 'flv', 'm4v'}
 ALLOWED_SUBTITLE_EXTENSIONS = {'srt', 'vtt', 'txt'}
 
@@ -1863,24 +1865,54 @@ def generate_subtitles(task_id):
             
             # GPU-specific optimizations
             if device == "cuda":
-                transcribe_options['fp16'] = True  # Use FP16 for faster GPU inference
-                logger.info("Using FP16 precision for GPU acceleration")
-            
-            # Memory management before transcription
-            if GPU_CONFIG.get("memory_optimization", True):
-                import gc
-                gc.collect()
-                if device == "cuda":
-                    torch.cuda.empty_cache()
-            
-            # Transcribe with optimizations
-            logger.info(f"Starting transcription on {device} with model {model_name}")
-            start_time = time.time()
-            
-            result = model.transcribe(audio_path, **transcribe_options)
-            
-            transcription_time = time.time() - start_time
-            logger.info(f"Transcription completed in {transcription_time:.2f}s")
+                logger.info("Attempting GPU-optimized transcription")
+                try:
+                    # Load audio and convert to tensor on the correct device
+                    audio = whisper.load_audio(audio_path)
+                    audio = torch.from_numpy(audio).to(device)
+                    
+                    # Check if the model is in FP16 (half precision)
+                    is_half = next(model.parameters()).dtype == torch.float16
+                    
+                    if is_half:
+                        logger.info("Model is in FP16. Converting audio tensor to half precision.")
+                        audio = audio.half()
+                        transcribe_options['fp16'] = True
+                    else:
+                        logger.info("Model is in FP32. Using standard float precision for audio.")
+                        transcribe_options['fp16'] = False
+
+                    logger.info(f"Starting transcription on {device} with model {model_name}")
+                    start_time = time.time()
+                    result = model.transcribe(audio, **transcribe_options)
+                    transcription_time = time.time() - start_time
+                    logger.info(f"Transcription completed in {transcription_time:.2f}s")
+
+                except Exception as fp_e:
+                    logger.warning(f"GPU-optimized (FP16) transcription failed: {fp_e}. Converting model to FP32 and retrying.")
+                    
+                    # Convert model to FP32 for fallback
+                    model.float()
+                    
+                    # Ensure audio tensor is also FP32
+                    audio = whisper.load_audio(audio_path)
+                    audio = torch.from_numpy(audio).to(device) # Default is float32
+                    
+                    transcribe_options['fp16'] = False
+                    
+                    logger.info("Retrying transcription with model and audio in FP32.")
+                    start_time = time.time()
+                    result = model.transcribe(audio, **transcribe_options)
+                    transcription_time = time.time() - start_time
+                    logger.info(f"FP32 fallback transcription completed in {transcription_time:.2f}s")
+            else:
+                # CPU transcription
+                logger.info(f"Starting CPU transcription with model {model_name}")
+                transcribe_options['fp16'] = False
+                start_time = time.time()
+                result = whisper.transcribe(model, audio_path, **transcribe_options)
+                transcription_time = time.time() - start_time
+                logger.info(f"CPU transcription completed in {transcription_time:.2f}s")
             
             # Memory cleanup after transcription
             if GPU_CONFIG.get("memory_optimization", True):
@@ -1888,6 +1920,7 @@ def generate_subtitles(task_id):
                 gc.collect()
                 if device == "cuda":
                     torch.cuda.empty_cache()
+                logger.info("Performed memory cleanup.")
             
             processing_tasks[task_id].update({
                 'progress': 80,
@@ -2631,4 +2664,4 @@ if __name__ == '__main__':
     logger.info(f"Starting AI Video Editor on device: {device}")
     logger.info(f"GPU Available: {torch.cuda.is_available()}")
     
-    app.run(host='0.0.0.0', port=5000, debug=True, threaded=True) 
+    app.run(host='0.0.0.0', port=9090, debug=True, threaded=True) 
