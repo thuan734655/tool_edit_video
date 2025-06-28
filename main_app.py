@@ -470,6 +470,121 @@ class TTSManager:
 # Initialize TTS Manager
 tts_manager = TTSManager()
 
+# === RETRY MECHANISM FOR TTS ===
+
+import time
+import random
+
+# Retry configuration
+TTS_RETRY_CONFIG = {
+    'max_retries': 3,           # Maximum number of retry attempts per segment
+    'initial_delay': 1.0,       # Initial delay between retries (seconds)
+    'use_exponential_backoff': True,  # Use exponential backoff for delays
+    'add_jitter': True,         # Add random jitter to delays
+    'min_file_size_bytes': 1024,  # Minimum file size to consider successful (1KB)
+    'require_all_segments': True   # Require all segments to succeed before proceeding
+}
+
+async def generate_speech_with_retry(tts_manager, text: str, voice_id: str, output_path: str, speed: float = 1.0, config: dict = None):
+    """
+    TTS generation with automatic retry mechanism
+    
+    Args:
+        tts_manager: TTSManager instance
+        text: Text to convert to speech
+        voice_id: Voice ID to use
+        output_path: Output file path
+        speed: Speech speed
+        config: Retry configuration dict (uses TTS_RETRY_CONFIG if None)
+    
+    Returns:
+        bool: True if successful, False if all retries failed
+    """
+    if config is None:
+        config = TTS_RETRY_CONFIG
+    
+    max_retries = config['max_retries']
+    initial_delay = config['initial_delay']
+    use_exponential_backoff = config['use_exponential_backoff']
+    add_jitter = config['add_jitter']
+    min_file_size = config['min_file_size_bytes']
+    
+    for attempt in range(max_retries + 1):  # +1 for initial attempt
+        try:
+            logger.info(f"🔄 TTS attempt {attempt + 1}/{max_retries + 1} for: \"{text[:30]}...\"")
+            
+            success = await tts_manager.generate_speech(text, voice_id, output_path, speed)
+            
+            if success and os.path.exists(output_path):
+                # Verify file size is reasonable
+                file_size = os.path.getsize(output_path)
+                if file_size >= min_file_size:
+                    if attempt > 0:
+                        logger.info(f"✅ TTS SUCCESS after {attempt + 1} attempts!")
+                    return True
+                else:
+                    logger.warning(f"⚠️ TTS file too small ({file_size} bytes < {min_file_size}), considering as failed")
+                    success = False
+            
+            if not success and attempt < max_retries:
+                # Calculate delay
+                if use_exponential_backoff:
+                    delay = initial_delay * (2 ** attempt)
+                else:
+                    delay = initial_delay
+                
+                # Add jitter if enabled
+                if add_jitter:
+                    delay += random.uniform(0, 1)
+                
+                logger.warning(f"⏳ TTS failed, retrying in {delay:.1f}s... (attempt {attempt + 1}/{max_retries + 1})")
+                await asyncio.sleep(delay)
+                
+                # Cleanup failed file if exists
+                if os.path.exists(output_path):
+                    try:
+                        os.remove(output_path)
+                    except:
+                        pass
+            
+        except Exception as e:
+            logger.error(f"❌ TTS attempt {attempt + 1} failed with error: {e}")
+            if attempt < max_retries:
+                # Calculate delay
+                if use_exponential_backoff:
+                    delay = initial_delay * (2 ** attempt)
+                else:
+                    delay = initial_delay
+                
+                if add_jitter:
+                    delay += random.uniform(0, 1)
+                
+                logger.warning(f"⏳ Retrying in {delay:.1f}s...")
+                await asyncio.sleep(delay)
+                
+                # Cleanup failed file if exists
+                if os.path.exists(output_path):
+                    try:
+                        os.remove(output_path)
+                    except:
+                        pass
+    
+    logger.error(f"❌ TTS FAILED after {max_retries + 1} attempts for: \"{text[:30]}...\"")
+    return False
+
+def check_all_segments_successful(audio_segments, total_segments):
+    """
+    Check if all segments were successfully generated
+    
+    Returns:
+        tuple: (all_successful: bool, success_count: int, fail_count: int)
+    """
+    success_count = len(audio_segments)
+    fail_count = total_segments - success_count
+    all_successful = success_count == total_segments
+    
+    return all_successful, success_count, fail_count
+
 # Enhanced GPU detection and optimization
 def get_optimal_device():
     """Get optimal device for processing with GPU optimization"""
@@ -732,11 +847,11 @@ def generate_voice_internal(task_id, segments, language, voice_type, speech_rate
             # Create temp audio file for this segment
             temp_audio = os.path.join(app.config['TEMP_FOLDER'], f"{task_id}_segment_{i}.wav")
             
-            # Run TTS using TTSManager
+            # Run TTS using TTSManager with retry mechanism
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
             success = loop.run_until_complete(
-                tts_manager.generate_speech(text, voice_id, temp_audio, speech_rate)
+                generate_speech_with_retry(tts_manager, text, voice_id, temp_audio, speech_rate)
             )
             loop.close()
             
@@ -753,6 +868,41 @@ def generate_voice_internal(task_id, segments, language, voice_type, speech_rate
                 logger.error(f"❌ THẤT BẠI! Không thể tạo TTS cho: \"{text[:50]}...\"")
                 
             logger.info("")  # Add blank line for readability
+        
+        # === KIỂM TRA TẤT CẢ SEGMENTS PHẢI THÀNH CÔNG ===
+        all_successful, success_count, fail_count = check_all_segments_successful(audio_segments, total_segments)
+        
+        logger.info("🎭" + "="*78)
+        logger.info(f"🎭 KIỂM TRA KẾT QUẢ TẠO LỒNG TIẾNG")
+        logger.info(f"✅ Thành công: {success_count}/{total_segments} segments")
+        if fail_count > 0:
+            logger.error(f"❌ Thất bại: {fail_count} segments")
+        logger.info("🎭" + "="*78)
+        
+        if not all_successful:
+            error_msg = f"❌ DỪNG XỬ LÝ: {fail_count}/{total_segments} segments thất bại! Tất cả câu thoại phải được tạo thành công mới có thể tiếp tục."
+            logger.error(error_msg)
+            
+            # Cleanup any successful temp files
+            for seg_audio in audio_segments:
+                if os.path.exists(seg_audio['file']):
+                    try:
+                        os.remove(seg_audio['file'])
+                    except:
+                        pass
+            
+            # Update task status with specific error
+            processing_tasks[task_id].update({
+                'status': 'error',
+                'error': f'Voice generation failed: {fail_count}/{total_segments} segments failed to generate. All segments must succeed.',
+                'success_count': success_count,
+                'fail_count': fail_count,
+                'total_segments': total_segments
+            })
+            
+            return False
+        
+        logger.info("🎊 TẤT CẢ SEGMENTS ĐÃ THÀNH CÔNG! Tiếp tục tạo timeline audio...")
         
         # FIXED: Combine all segments into one audio file (volume will be applied during video combination)
         voice_output = os.path.join(app.config['OUTPUT_FOLDER'], f"{task_id}_voice.wav")
@@ -846,9 +996,7 @@ def generate_voice_internal(task_id, segments, language, voice_type, speech_rate
         logger.info("🎉" + "="*78)
         logger.info(f"🎉 HOÀN THÀNH TẠO LỒNG TIẾNG!")
         logger.info(f"✅ Thành công: {successful_segments}/{total_segments} segments")
-        if successful_segments < total_segments:
-            failed_count = total_segments - successful_segments
-            logger.warning(f"❌ Thất bại: {failed_count} segments")
+        logger.info(f"🎯 Điều kiện: TẤT CẢ segments đã thành công - được phép tiếp tục!")
         logger.info("🎉" + "="*78)
         
         return True
@@ -1934,11 +2082,11 @@ def generate_voice(task_id):
                 # Create temp audio file for this segment
                 temp_audio = os.path.join(app.config['TEMP_FOLDER'], f"{task_id}_segment_{i}.wav")
                 
-                # Run TTS using new Multi-AI TTS Manager
+                # Run TTS using new Multi-AI TTS Manager with retry mechanism
                 loop = asyncio.new_event_loop()
                 asyncio.set_event_loop(loop)
                 success = loop.run_until_complete(
-                    tts_manager.generate_speech(text, final_voice_id, temp_audio, speech_rate)
+                    generate_speech_with_retry(tts_manager, text, final_voice_id, temp_audio, speech_rate)
                 )
                 loop.close()
                 
@@ -1955,6 +2103,41 @@ def generate_voice(task_id):
                     logger.error(f"❌ THẤT BẠI! Không thể tạo TTS cho: \"{text[:50]}...\"")
                     
                 logger.info("")  # Add blank line for readability
+            
+            # === KIỂM TRA TẤT CẢ SEGMENTS PHẢI THÀNH CÔNG ===
+            all_successful, success_count, fail_count = check_all_segments_successful(audio_segments, total_segments)
+            
+            logger.info("🎭" + "="*78)
+            logger.info(f"🎭 KIỂM TRA KẾT QUẢ TẠO LỒNG TIẾNG (API)")
+            logger.info(f"✅ Thành công: {success_count}/{total_segments} segments")
+            if fail_count > 0:
+                logger.error(f"❌ Thất bại: {fail_count} segments")
+            logger.info("🎭" + "="*78)
+            
+            if not all_successful:
+                error_msg = f"❌ DỪNG XỬ LÝ: {fail_count}/{total_segments} segments thất bại! Tất cả câu thoại phải được tạo thành công mới có thể tiếp tục."
+                logger.error(error_msg)
+                
+                # Cleanup any successful temp files
+                for seg_audio in audio_segments:
+                    if os.path.exists(seg_audio['file']):
+                        try:
+                            os.remove(seg_audio['file'])
+                        except:
+                            pass
+                
+                # Update task status with specific error
+                processing_tasks[task_id].update({
+                    'status': 'error',
+                    'error': f'Voice generation failed: {fail_count}/{total_segments} segments failed to generate. All segments must succeed.',
+                    'success_count': success_count,
+                    'fail_count': fail_count,
+                    'total_segments': total_segments
+                })
+                
+                return  # Exit the function early if not all segments succeeded
+            
+            logger.info("🎊 TẤT CẢ SEGMENTS ĐÃ THÀNH CÔNG! Tiếp tục tạo timeline audio...")
             
             processing_tasks[task_id].update({
                 'progress': 85,
@@ -2057,11 +2240,9 @@ def generate_voice(task_id):
             # Log completion summary
             successful_segments = len(audio_segments)
             logger.info("🎉" + "="*78)
-            logger.info(f"🎉 HOÀN THÀNH TẠO LỒNG TIẾNG!")
+            logger.info(f"🎉 HOÀN THÀNH TẠO LỒNG TIẾNG (API)!")
             logger.info(f"✅ Thành công: {successful_segments}/{total_segments} segments")
-            if successful_segments < total_segments:
-                failed_count = total_segments - successful_segments
-                logger.warning(f"❌ Thất bại: {failed_count} segments")
+            logger.info(f"🎯 Điều kiện: TẤT CẢ segments đã thành công - được phép tiếp tục!")
             logger.info("🎉" + "="*78)
             
             logger.info(f"Voice generated for task {task_id}")
@@ -2443,6 +2624,8 @@ def get_tts_providers():
     except Exception as e:
         logger.error(f"Error getting providers: {e}")
         return jsonify({'error': 'Failed to get providers'}), 500
+
+
 
 if __name__ == '__main__':
     logger.info(f"Starting AI Video Editor on device: {device}")
