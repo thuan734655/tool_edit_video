@@ -28,6 +28,7 @@ from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass
 from enum import Enum
 import math
+from gpu_utils import GPUManager, gpu_memory_manager
 
 # Cấu hình logging
 logging.basicConfig(level=logging.INFO)
@@ -589,11 +590,16 @@ def check_all_segments_successful(audio_segments, total_segments):
 def get_optimal_device():
     """Get optimal device for processing with GPU optimization"""
     if torch.cuda.is_available():
-        # Clear GPU cache for optimal performance
-        torch.cuda.empty_cache()
+        # Clear GPU cache for optimal performance using GPUManager
+        GPUManager.clear_gpu_memory()
+        
         # Enable GPU optimizations
         torch.backends.cudnn.benchmark = True
         torch.backends.cudnn.deterministic = False
+        
+        # Log GPU information
+        GPUManager.log_gpu_memory()
+        
         return "cuda"
     return "cpu"
 
@@ -650,32 +656,20 @@ def get_whisper_model(model_name):
     if model_name not in whisper_models:
         logger.info(f"Loading Whisper model: {model_name}")
         try:
-            # GPU memory optimization
-            if device == "cuda" and GPU_CONFIG.get("memory_optimization", True):
-                torch.cuda.empty_cache()
-                import gc
-                gc.collect()
-            
-            # Load model on optimal device
-            model = whisper.load_model(model_name, device=device)
-            
-            # GPU-specific optimizations
-            if device == "cuda":
-                # Use mixed precision for faster inference
-                try:
-                    model = model.half()  # Convert to FP16
-                    logger.info(f"Model converted to FP16 for GPU acceleration")
-                except:
-                    logger.warning("FP16 conversion failed, using FP32")
-            
-            whisper_models[model_name] = model
-            logger.info(f"Whisper model {model_name} loaded successfully on {device}")
-            
-            # Log GPU memory usage
-            if device == "cuda":
-                gpu_memory = torch.cuda.get_device_properties(0).total_memory / 1024**3
-                gpu_allocated = torch.cuda.memory_allocated(0) / 1024**3
-                logger.info(f"GPU memory: {gpu_allocated:.1f}GB / {gpu_memory:.1f}GB")
+            # Sử dụng GPU memory manager để tối ưu bộ nhớ
+            with gpu_memory_manager():
+                # Load model on optimal device
+                model = whisper.load_model(model_name, device=device)
+                
+                # Sử dụng GPUManager để tối ưu hóa model
+                if device == "cuda":
+                    model, is_fp16 = GPUManager.optimize_model(model)
+                
+                whisper_models[model_name] = model
+                logger.info(f"Whisper model {model_name} loaded successfully on {device}")
+                
+                # Log GPU memory usage
+                GPUManager.log_gpu_memory()
                 
         except Exception as e:
             logger.error(f"Failed to load Whisper model {model_name}: {e}")
@@ -1852,7 +1846,7 @@ def generate_subtitles(task_id):
                 'current_step': 'Transcribing audio...'
             })
             
-            # GPU-optimized transcription
+            # Chuẩn bị transcribe options cơ bản
             transcribe_options = {
                 'word_timestamps': True,
                 'verbose': False
@@ -1861,33 +1855,24 @@ def generate_subtitles(task_id):
             if language != 'auto':
                 transcribe_options['language'] = language
             
-            # GPU-specific optimizations
-            if device == "cuda":
-                transcribe_options['fp16'] = True  # Use FP16 for faster GPU inference
-                logger.info("Using FP16 precision for GPU acceleration")
+            # Sử dụng GPUManager để tạo transcribe options phù hợp với trạng thái model
+            transcribe_options = GPUManager.get_transcribe_options(transcribe_options, model)
             
-            # Memory management before transcription
-            if GPU_CONFIG.get("memory_optimization", True):
-                import gc
-                gc.collect()
-                if device == "cuda":
-                    torch.cuda.empty_cache()
-            
-            # Transcribe with optimizations
-            logger.info(f"Starting transcription on {device} with model {model_name}")
-            start_time = time.time()
-            
-            result = model.transcribe(audio_path, **transcribe_options)
-            
-            transcription_time = time.time() - start_time
-            logger.info(f"Transcription completed in {transcription_time:.2f}s")
-            
-            # Memory cleanup after transcription
-            if GPU_CONFIG.get("memory_optimization", True):
-                import gc
-                gc.collect()
-                if device == "cuda":
-                    torch.cuda.empty_cache()
+            # Sử dụng context manager để quản lý bộ nhớ GPU
+            with gpu_memory_manager():
+                # Transcribe with optimizations
+                logger.info(f"Starting transcription on {device} with model {model_name}")
+                start_time = time.time()
+                
+                try:
+                    result = model.transcribe(audio_path, **transcribe_options)
+                    
+                    transcription_time = time.time() - start_time
+                    logger.info(f"Transcription completed in {transcription_time:.2f}s")
+                except Exception as e:
+                    model_dtype = next(model.parameters()).dtype
+                    logger.error(f"Transcription error: {e}. Model dtype: {model_dtype}")
+                    raise
             
             processing_tasks[task_id].update({
                 'progress': 80,
@@ -2491,19 +2476,44 @@ def gpu_status():
     gpu_count = torch.cuda.device_count() if gpu_available else 0
     gpu_name = torch.cuda.get_device_name(0) if gpu_available else "Not available"
     
+    # Ghi log thông tin bộ nhớ GPU nếu có
+    if gpu_available:
+        GPUManager.log_gpu_memory()
+    
+    # Lấy thông tin bộ nhớ GPU
+    gpu_memory = 0
+    gpu_allocated = 0
+    gpu_reserved = 0
+    
+    if gpu_available:
+        try:
+            gpu_memory = torch.cuda.get_device_properties(0).total_memory / 1024**3
+            gpu_allocated = torch.cuda.memory_allocated(0) / 1024**3
+            gpu_reserved = torch.cuda.memory_reserved(0) / 1024**3
+        except Exception as e:
+            logger.warning(f"Failed to get GPU memory info: {e}")
+    
     return jsonify({
         'gpu_available': gpu_available,
         'gpu_count': gpu_count,
         'gpu_name': gpu_name,
-        'device': device
+        'device': device,
+        'gpu_memory': f"{gpu_memory:.1f}GB",
+        'gpu_allocated': f"{gpu_allocated:.1f}GB",
+        'gpu_reserved': f"{gpu_reserved:.1f}GB"
     })
 
 @app.route('/api/cleanup', methods=['POST'])
 def cleanup():
-    """Dọn dẹp files cũ"""
+    """Dọn dẹp files cũ và bộ nhớ GPU"""
     try:
         current_time = time.time()
         cleaned_count = 0
+        
+        # Dọn dẹp bộ nhớ GPU
+        if torch.cuda.is_available():
+            GPUManager.clear_gpu_memory()
+            logger.info("GPU memory cleared during cleanup")
         
         # Cleanup old tasks (older than 24 hours)
         old_tasks = []
@@ -2631,4 +2641,4 @@ if __name__ == '__main__':
     logger.info(f"Starting AI Video Editor on device: {device}")
     logger.info(f"GPU Available: {torch.cuda.is_available()}")
     
-    app.run(host='0.0.0.0', port=5000, debug=True, threaded=True) 
+    app.run(host='0.0.0.0', port=5000, debug=True, threaded=True)
