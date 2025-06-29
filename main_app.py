@@ -661,12 +661,37 @@ def get_whisper_model(model_name):
                 # Load model on optimal device
                 model = whisper.load_model(model_name, device=device)
                 
+                # Lưu kiểu dữ liệu ban đầu của model
+                original_dtype = next(model.parameters()).dtype
+                logger.info(f"Original model dtype: {original_dtype}")
+                
+                # Khởi tạo biến is_fp16
+                is_fp16 = False
+                
                 # Sử dụng GPUManager để tối ưu hóa model
                 if device == "cuda":
-                    model, is_fp16 = GPUManager.optimize_model(model)
+                    # Kiểm tra xem model đã ở dạng FP16 chưa trước khi tối ưu
+                    is_already_fp16 = GPUManager.is_half_precision(model)
+                    
+                    if not is_already_fp16:
+                        model, is_fp16 = GPUManager.optimize_model(model)
+                    else:
+                        is_fp16 = True
+                        logger.info("Model already in FP16 format, skipping optimization")
+                    
+                    # Kiểm tra lại kiểu dữ liệu sau khi tối ưu
+                    current_dtype = next(model.parameters()).dtype
+                    logger.info(f"Model dtype after optimization: {current_dtype}")
                 
-                whisper_models[model_name] = model
-                logger.info(f"Whisper model {model_name} loaded successfully on {device}")
+                # Lưu model vào cache với thông tin đầy đủ
+                whisper_models[model_name] = {
+                    'model': model,
+                    'dtype': next(model.parameters()).dtype,
+                    'original_dtype': original_dtype,
+                    'is_fp16': is_fp16 if device == "cuda" else False
+                }
+                
+                logger.info(f"Whisper model {model_name} loaded successfully on {device} (is_fp16: {is_fp16})")
                 
                 # Log GPU memory usage
                 GPUManager.log_gpu_memory()
@@ -674,8 +699,19 @@ def get_whisper_model(model_name):
         except Exception as e:
             logger.error(f"Failed to load Whisper model {model_name}: {e}")
             raise
+    else:
+        # Kiểm tra và cập nhật thông tin kiểu dữ liệu nếu model đã được cache
+        cached_model = whisper_models[model_name]['model']
+        current_dtype = next(cached_model.parameters()).dtype
+        
+        # Cập nhật thông tin dtype trong cache nếu có thay đổi
+        if whisper_models[model_name]['dtype'] != current_dtype:
+            logger.info(f"Updating cached model dtype from {whisper_models[model_name]['dtype']} to {current_dtype}")
+            whisper_models[model_name]['dtype'] = current_dtype
+            whisper_models[model_name]['is_fp16'] = (current_dtype == torch.float16)
     
-    return whisper_models[model_name]
+    # Trả về model từ cache
+    return whisper_models[model_name]['model']
 
 def format_timestamp(seconds):
     """Convert seconds to SRT timestamp format"""
@@ -1838,8 +1874,15 @@ def generate_subtitles(task_id):
                 'current_step': f'Loading Whisper {model_name}...'
             })
             
-            # Load Whisper model
+            # Load Whisper model và lấy thông tin từ cache
             model = get_whisper_model(model_name)
+            
+            # Lấy thông tin kiểu dữ liệu từ cache
+            model_info = whisper_models[model_name]
+            model_dtype = model_info['dtype']
+            is_fp16 = model_info['is_fp16']
+            
+            logger.info(f"Using cached model with dtype: {model_dtype}, is_fp16: {is_fp16}")
             
             processing_tasks[task_id].update({
                 'progress': 50,
@@ -1856,6 +1899,7 @@ def generate_subtitles(task_id):
                 transcribe_options['language'] = language
             
             # Sử dụng GPUManager để tạo transcribe options phù hợp với trạng thái model
+            # Truyền thêm thông tin is_fp16 để đảm bảo tính nhất quán
             transcribe_options = GPUManager.get_transcribe_options(transcribe_options, model)
             
             # Sử dụng context manager để quản lý bộ nhớ GPU
@@ -1872,7 +1916,36 @@ def generate_subtitles(task_id):
                 except Exception as e:
                     model_dtype = next(model.parameters()).dtype
                     logger.error(f"Transcription error: {e}. Model dtype: {model_dtype}")
-                    raise
+                    
+                    # Thử chuyển đổi model về float32 nếu gặp lỗi kiểu dữ liệu
+                    if "expected scalar type Float but found Half" in str(e):
+                        logger.info("Attempting to fix dtype error by converting model to FP32")
+                        model, changed = GPUManager.ensure_model_dtype_compatibility(model, torch.float32)
+                        
+                        if changed:
+                            # Cập nhật cache với kiểu dữ liệu mới
+                            if model_name in whisper_models:
+                                current_dtype = next(model.parameters()).dtype
+                                whisper_models[model_name]['dtype'] = current_dtype
+                                whisper_models[model_name]['is_fp16'] = (current_dtype == torch.float16)
+                                logger.info(f"Updated model cache with new dtype: {current_dtype}, is_fp16: {whisper_models[model_name]['is_fp16']}")
+                            
+                            # Cập nhật lại transcribe options
+                            transcribe_options.pop('fp16', None)
+                            logger.info("Retrying transcription with FP32 model")
+                            
+                            # Thử lại transcribe
+                            try:
+                                result = model.transcribe(audio_path, **transcribe_options)
+                                transcription_time = time.time() - start_time
+                                logger.info(f"Transcription completed in {transcription_time:.2f}s after dtype conversion")
+                            except Exception as retry_e:
+                                logger.error(f"Transcription retry failed: {retry_e}")
+                                raise
+                        else:
+                            raise
+                    else:
+                        raise
             
             processing_tasks[task_id].update({
                 'progress': 80,
