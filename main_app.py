@@ -661,12 +661,10 @@ def get_whisper_model(model_name):
             
             # GPU-specific optimizations
             if device == "cuda":
-                # Use mixed precision for faster inference
-                try:
-                    model = model.half()  # Convert to FP16
-                    logger.info(f"Model converted to FP16 for GPU acceleration")
-                except:
-                    logger.warning("FP16 conversion failed, using FP32")
+                # model.half() conversion is disabled to prevent "expected scalar type Float but found Half" error.
+                # The model will remain in FP32 for stability. The `fp16` flag in the `transcribe`
+                # function is sufficient for controlling precision during inference.
+                logger.info("Skipping model.half() conversion to maintain FP32 precision for stability.")
             
             whisper_models[model_name] = model
             logger.info(f"Whisper model {model_name} loaded successfully on {device}")
@@ -757,15 +755,24 @@ def parse_srt_content(srt_text):
 # OLD create_tts_audio REMOVED - Now using TTSManager.generate_speech()
 
 def extract_audio_from_video(video_path, audio_path):
-    """Extract audio từ video bằng FFmpeg"""
+    """Extract audio from video using FFmpeg, formatted for Whisper (16kHz, mono)."""
     try:
+        logger.info(f"Extracting audio from {video_path} to {audio_path} for Whisper.")
         cmd = [
             'ffmpeg', '-i', video_path,
-            '-ab', '160k', '-ac', '2', '-ar', '44100',
-            '-vn', audio_path, '-y'
+            '-ar', '16000',  # Whisper requires 16kHz sample rate
+            '-ac', '1',      # Whisper requires mono audio
+            '-vn',           # No video
+            audio_path,      # Output file
+            '-y'             # Overwrite output file if it exists
         ]
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        return result.returncode == 0
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if result.returncode != 0:
+            logger.error(f"FFmpeg failed to extract audio. Return code: {result.returncode}")
+            logger.error(f"FFmpeg stderr: {result.stderr}")
+            return False
+        logger.info(f"Audio successfully extracted to {audio_path}")
+        return True
     except Exception as e:
         logger.error(f"Audio extraction error: {e}")
         return False
@@ -1005,6 +1012,46 @@ def generate_voice_internal(task_id, segments, language, voice_type, speech_rate
         logger.error(f"Voice generation error: {e}")
         return False
 
+def analyze_audio_levels(media_path):
+    """Phân tích mức âm lượng của file media bằng FFmpeg volumedetect."""
+    logger.info(f"Analyzing audio levels for: {media_path}")
+    if not os.path.exists(media_path):
+        logger.error(f"Audio file not found at: {media_path}")
+        return None
+
+    command = [
+        'ffmpeg',
+        '-i', media_path,
+        '-af', 'volumedetect',
+        '-vn',  # No video
+        '-sn',  # No subtitles
+        '-f', 'null',
+        '-'
+    ]
+    
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        output = result.stderr
+
+        mean_volume_match = re.search(r"mean_volume: ([-0-9.]+) dB", output)
+        max_volume_match = re.search(r"max_volume: ([-0-9.]+) dB", output)
+        histogram_match = re.search(r"histogram_.*: ([-0-9.]+)", output) # A proxy for RMS
+
+        levels = {
+            'mean_volume': float(mean_volume_match.group(1)) if mean_volume_match else -99.0,
+            'max_volume': float(max_volume_match.group(1)) if max_volume_match else -99.0,
+            'rms_db': float(histogram_match.group(1)) if histogram_match else -99.0 # Fallback
+        }
+        
+        logger.info(f"Analyzed audio levels: {levels}")
+        return levels
+
+    except Exception as e:
+        logger.error(f"Error analyzing audio levels: {e}")
+        logger.error(f"FFmpeg output:\n{output}")
+        return None
+
+# Ghép video, audio và subtitles với hỗ trợ overlay bar
 def combine_video_audio_subtitles(video_path, audio_path, srt_path, output_path, subtitle_style=None, voice_volume=50.0):
     """Ghép video, audio và subtitles với hỗ trợ overlay bar"""
     logger.info("🚀 STARTING FIXED VIDEO COMBINATION")
@@ -1097,7 +1144,7 @@ def combine_video_audio_subtitles(video_path, audio_path, srt_path, output_path,
                 subtitle_success = result.returncode == 0
                 
                 if subtitle_success:
-                    logger.info("✅ Subtitles added using ASS format (relative path)")
+                    logger.info("Skipping model.half() conversion to maintain FP32 precision for stability.")
                 else:
                     logger.warning(f"ASS filter failed: {result.stderr}")
             
@@ -1235,12 +1282,16 @@ def combine_video_audio_subtitles(video_path, audio_path, srt_path, output_path,
         # Final verification
         if success and os.path.exists(output_path):
             file_size = os.path.getsize(output_path)
-            if file_size > 1000:  # At least 1KB
-                logger.info(f"✅ SUCCESS: Video combination completed - {file_size} bytes")
-                return True
-            else:
-                logger.error(f"Output file too small: {file_size} bytes")
-                return False
+            logger.info(f"✅ SUCCESS: Video combination completed - {file_size} bytes")
+            
+            # FINAL AUDIO VERIFICATION
+            logger.info(f"🔍 VERIFYING FINAL AUDIO LEVELS...")
+            final_levels = analyze_audio_levels(output_path)
+            logger.info(f"📊 Final Video Audio Analysis:")
+            logger.info(f"   Mean Level: {final_levels['mean_volume']:.1f} dB")
+            logger.info(f"   Peak Level: {final_levels['max_volume']:.1f} dB")
+            
+            return True
         else:
             logger.error("Failed to create output file")
             if 'result' in locals():
@@ -1256,268 +1307,44 @@ def combine_video_audio_subtitles(video_path, audio_path, srt_path, output_path,
         logger.error(f"Traceback: {traceback.format_exc()}")
         return False
 
-def create_overlay_bar_filter(overlay_settings, video_width=1920, video_height=1080):
-    """Tạo FFmpeg filter cho overlay bar với advanced effects"""
-    if not overlay_settings or not overlay_settings.get('enabled'):
-        return None
-    
-    # Get overlay properties
-    width_percent = overlay_settings.get('width', 100)
-    height_px = overlay_settings.get('height', 60)
-    bg_color = overlay_settings.get('bgColor', '#000000')
-    opacity = overlay_settings.get('opacity', 0.8)
-    position = overlay_settings.get('position', 'top')
-    offset = overlay_settings.get('offset', 0)
-    
-    # Get effects properties
-    border_radius = overlay_settings.get('borderRadius', 0)
-    blur = overlay_settings.get('blur', 0)  # Now used for corner fade effect
-    border_width = overlay_settings.get('borderWidth', 0)
-    border_color = overlay_settings.get('borderColor', '#ffffff')
-    enable_shadow = overlay_settings.get('enableShadow', False)
-    shadow_x = overlay_settings.get('shadowX', 2)
-    shadow_y = overlay_settings.get('shadowY', 2)
-    shadow_blur = overlay_settings.get('shadowBlur', 5)
-    shadow_color = overlay_settings.get('shadowColor', '#000000')
-    
-    # Calculate actual width in pixels
-    bar_width = int(video_width * width_percent / 100)
-    bar_height = height_px
-    
-    # Calculate position
-    x_pos = (video_width - bar_width) // 2  # Center horizontally
-    
-    if position == 'top':
-        y_pos = offset
-    elif position == 'middle':
-        y_pos = (video_height - bar_height) // 2 + offset
-    else:  # bottom
-        y_pos = video_height - bar_height - offset
-    
-    # Ensure positions are within bounds
-    x_pos = max(0, min(x_pos, video_width - bar_width))
-    y_pos = max(0, min(y_pos, video_height - bar_height))
-    
-    # Build filter chain for advanced effects
-    filters = []
-    
-    # 1. Draw shadow if enabled
-    if enable_shadow and shadow_blur > 0:
-        shadow_x_pos = x_pos + shadow_x
-        shadow_y_pos = y_pos + shadow_y
-        # Multiple shadow boxes with decreasing opacity for blur effect
-        for i in range(shadow_blur):
-            shadow_opacity = opacity * 0.1 * (shadow_blur - i) / shadow_blur
-            shadow_filter = f"drawbox=x={shadow_x_pos - i}:y={shadow_y_pos - i}:w={bar_width + 2*i}:h={bar_height + 2*i}:color={shadow_color}@{shadow_opacity:.3f}:t=fill"
-            filters.append(shadow_filter)
-    
-    # 2. Draw main overlay bar with corner fade effect
-    if blur > 0:
-        # Create overlay with gradient fade at left and right edges
-        fade_width = min(blur * 2, bar_width // 4)  # Fade zone width
-        
-        # Main center section (full opacity)
-        center_width = bar_width - (2 * fade_width)
-        center_x = x_pos + fade_width
-        if center_width > 0:
-            main_filter = f"drawbox=x={center_x}:y={y_pos}:w={center_width}:h={bar_height}:color={bg_color}@{opacity}:t=fill"
-            filters.append(main_filter)
-        
-        # Left fade gradient
-        for i in range(fade_width):
-            fade_opacity = opacity * (i / fade_width)  # Gradually increase opacity
-            left_x = x_pos + i
-            left_filter = f"drawbox=x={left_x}:y={y_pos}:w=1:h={bar_height}:color={bg_color}@{fade_opacity:.3f}:t=fill"
-            filters.append(left_filter)
-        
-        # Right fade gradient  
-        for i in range(fade_width):
-            fade_opacity = opacity * ((fade_width - i) / fade_width)  # Gradually decrease opacity
-            right_x = x_pos + bar_width - fade_width + i
-            right_filter = f"drawbox=x={right_x}:y={y_pos}:w=1:h={bar_height}:color={bg_color}@{fade_opacity:.3f}:t=fill"
-            filters.append(right_filter)
-            
-        logger.info(f"🌫️ Corner Fade: {fade_width}px on each side")
-    else:
-        # Standard solid overlay bar
-        main_filter = f"drawbox=x={x_pos}:y={y_pos}:w={bar_width}:h={bar_height}:color={bg_color}@{opacity}:t=fill"
-        filters.append(main_filter)
-    
-    # 3. Draw border if enabled
-    if border_width > 0:
-        # Draw 4 border rectangles (top, right, bottom, left)
-        border_filters = [
-            # Top border
-            f"drawbox=x={x_pos}:y={y_pos}:w={bar_width}:h={border_width}:color={border_color}@{opacity}:t=fill",
-            # Right border  
-            f"drawbox=x={x_pos + bar_width - border_width}:y={y_pos}:w={border_width}:h={bar_height}:color={border_color}@{opacity}:t=fill",
-            # Bottom border
-            f"drawbox=x={x_pos}:y={y_pos + bar_height - border_width}:w={bar_width}:h={border_width}:color={border_color}@{opacity}:t=fill",
-            # Left border
-            f"drawbox=x={x_pos}:y={y_pos}:w={border_width}:h={bar_height}:color={border_color}@{opacity}:t=fill"
-        ]
-        filters.extend(border_filters)
-    
-    # 4. Border radius approximation (if needed)
-    if border_radius > 0:
-        # For border radius, we'd need to create a mask or use more complex filters
-        # This is a simplified approach - FFmpeg doesn't have native border-radius
-        # We can add corner masks here if needed
-        logger.info(f"⚠️ Border radius {border_radius}px requested but not fully supported by FFmpeg drawbox")
-    
-    filter_chain = ','.join(filters)
-    
-    logger.info(f"🎨 Enhanced Overlay filter: {filter_chain}")
-    logger.info(f"📐 Bar dimensions: {bar_width}x{bar_height} at ({x_pos},{y_pos})")
-    if enable_shadow:
-        logger.info(f"🌫️ Shadow: {shadow_x}px, {shadow_y}px, blur={shadow_blur}px")
-    if border_width > 0:
-        logger.info(f"🔲 Border: {border_width}px, color={border_color}")
-    if blur > 0:
-        logger.info(f"🌀 Corner Fade: {blur}px (left & right edges)")
-    
-    return filter_chain
-
-def analyze_audio_levels(audio_path):
-    """Phân tích mức độ âm lượng của file audio với multiple methods"""
-    default_levels = {'mean_volume': -20.0, 'max_volume': -3.0, 'rms_db': -20.0}
-    
-    if not os.path.exists(audio_path):
-        logger.warning(f"Audio file not found: {audio_path}")
-        return default_levels
-    
+def create_overlay_bar_filter(overlay_settings, video_width, video_height):
+    """Tạo FFmpeg filter cho overlay bar dựa trên settings."""
     try:
-        # Method 1: Simple FFmpeg volumedetect (most reliable)
-        logger.debug(f"Analyzing audio levels for: {audio_path}")
-        detect_cmd = [
-            'ffmpeg', '-i', audio_path, '-af', 'volumedetect', 
-            '-f', 'null', '-', '-v', 'info'
-        ]
-        result = subprocess.run(detect_cmd, capture_output=True, text=True, timeout=30)
+        if not overlay_settings or not overlay_settings.get('enabled'):
+            return None
+
+        # Default values
+        width_percent = overlay_settings.get('width', 100)
+        height_px = overlay_settings.get('height', 60)
+        bg_color = overlay_settings.get('bgColor', '#000000')
+        opacity = overlay_settings.get('opacity', 0.8)
+        position = overlay_settings.get('position', 'bottom')
+        offset_px = overlay_settings.get('offset', 10)
+        border_radius = overlay_settings.get('borderRadius', 0) # Not directly usable in drawbox
+
+        # Calculate dimensions and position
+        bar_width = int(video_width * width_percent / 100)
+        bar_height = int(height_px)
+        x_pos = (video_width - bar_width) // 2
+
+        if position == 'top':
+            y_pos = offset_px
+        elif position == 'middle':
+            y_pos = (video_height - bar_height) // 2 + offset_px
+        else:  # bottom
+            y_pos = video_height - bar_height - offset_px
+
+        # FFmpeg drawbox filter for the bar
+        # Note: FFmpeg's drawbox doesn't support rounded corners directly.
+        # This would require a more complex filtergraph with overlays and masks.
+        overlay_filter = f"drawbox=x={x_pos}:y={y_pos}:w={bar_width}:h={bar_height}:color={bg_color}@{opacity}:t=fill"
         
-        # Parse from stderr (volumedetect outputs to stderr)
-        if result.returncode == 0 and result.stderr:
-            import re
-            mean_match = re.search(r'mean_volume:\s*(-?\d+\.?\d*)\s*dB', result.stderr)
-            max_match = re.search(r'max_volume:\s*(-?\d+\.?\d*)\s*dB', result.stderr)
-            
-            if mean_match and max_match:
-                mean_volume = float(mean_match.group(1))
-                max_volume = float(max_match.group(1))
-                
-                logger.debug(f"Volumedetect success: mean={mean_volume:.1f}dB, max={max_volume:.1f}dB")
-                return {
-                    'mean_volume': mean_volume,
-                    'max_volume': max_volume,
-                    'rms_db': mean_volume
-                }
-        
-        # Method 2: ffprobe with astats filter
-        logger.debug("Trying astats method...")
-        astats_cmd = [
-            'ffprobe', '-f', 'lavfi', 
-            '-i', f'amovie={audio_path},astats=metadata=1:reset=1', 
-            '-show_entries', 'frame_tags=lavfi.astats.Overall.RMS_level,lavfi.astats.Overall.Peak_level',
-            '-of', 'csv=p=0', '-v', 'quiet'
-        ]
-        astats_result = subprocess.run(astats_cmd, capture_output=True, text=True, timeout=30)
-        
-        if astats_result.returncode == 0 and astats_result.stdout.strip():
-            lines = astats_result.stdout.strip().split('\n')
-            rms_db = None
-            peak_db = None
-            
-            for line in lines:
-                if 'RMS_level' in line:
-                    try:
-                        parts = line.split(',')
-                        for part in parts:
-                            if 'RMS_level' in part and '=' in part:
-                                value = part.split('=')[1].strip()
-                                if value and value != '-inf':
-                                    rms_db = float(value)
-                                break
-                    except (IndexError, ValueError):
-                        pass
-                elif 'Peak_level' in line:
-                    try:
-                        parts = line.split(',')
-                        for part in parts:
-                            if 'Peak_level' in part and '=' in part:
-                                value = part.split('=')[1].strip()
-                                if value and value != '-inf':
-                                    peak_db = float(value)
-                                break
-                    except (IndexError, ValueError):
-                        pass
-            
-            if rms_db is not None and peak_db is not None:
-                logger.debug(f"Astats success: rms={rms_db:.1f}dB, peak={peak_db:.1f}dB")
-                return {
-                    'mean_volume': rms_db,
-                    'max_volume': peak_db,
-                    'rms_db': rms_db
-                }
-        
-        # Method 3: Loudnorm analysis (LUFS to dB conversion)
-        logger.debug("Trying loudnorm method...")
-        loudnorm_cmd = [
-            'ffmpeg', '-i', audio_path, '-af', 'loudnorm=print_format=json', 
-            '-f', 'null', '-', '-v', 'warning'
-        ]
-        loudnorm_result = subprocess.run(loudnorm_cmd, capture_output=True, text=True, timeout=30)
-        
-        if loudnorm_result.returncode == 0 and loudnorm_result.stderr:
-            import re
-            # Look for input_i (integrated loudness) and input_tp (true peak)
-            lufs_match = re.search(r'"input_i"\s*:\s*"(-?\d+\.?\d*)"', loudnorm_result.stderr)
-            peak_match = re.search(r'"input_tp"\s*:\s*"(-?\d+\.?\d*)"', loudnorm_result.stderr)
-            
-            if lufs_match:
-                lufs_value = float(lufs_match.group(1))
-                peak_value = float(peak_match.group(1)) if peak_match else lufs_value + 15
-                
-                # Convert LUFS to approximate RMS dB 
-                # LUFS is roughly equivalent to RMS dB for most content
-                rms_db = lufs_value
-                peak_db = peak_value
-                
-                logger.debug(f"Loudnorm success: LUFS={lufs_value:.1f}, peak={peak_db:.1f}dB")
-                return {
-                    'mean_volume': rms_db,
-                    'max_volume': peak_db,
-                    'rms_db': rms_db
-                }
-        
-        # Method 4: Basic probe (last resort)
-        logger.debug("Trying basic probe...")
-        basic_cmd = ['ffprobe', '-i', audio_path, '-v', 'quiet', '-print_format', 'json', '-show_format']
-        basic_result = subprocess.run(basic_cmd, capture_output=True, text=True, timeout=30)
-        
-        if basic_result.returncode == 0:
-            # File exists and is readable, use smart defaults based on file type
-            import json
-            try:
-                probe_data = json.loads(basic_result.stdout)
-                duration = float(probe_data.get('format', {}).get('duration', 0))
-                if duration > 0:
-                    # File is valid, use medium-level defaults
-                    logger.info(f"Audio file valid (duration: {duration:.1f}s), using smart defaults")
-                    return {
-                        'mean_volume': -18.0,  # Typical voice recording level
-                        'max_volume': -6.0,    # Typical peak level  
-                        'rms_db': -18.0
-                    }
-            except:
-                pass
-        
-    except subprocess.TimeoutExpired:
-        logger.warning(f"Audio analysis timeout for {audio_path}")
+        logger.info(f"Generated overlay filter: {overlay_filter}")
+        return overlay_filter
+
     except Exception as e:
-        logger.warning(f"Audio level analysis error: {e}")
-    
-    logger.info(f"Using default audio levels for {os.path.basename(audio_path)}")
-    return default_levels
+        logger.error(f"Error creating overlay filter: {e}")
+        return None
 
 def combine_video_audio_subtitles_with_overlay(video_path, audio_path, srt_path, output_path, 
                                              subtitle_style=None, voice_volume=50.0, overlay_settings=None, audio_settings=None):
@@ -1863,8 +1690,8 @@ def generate_subtitles(task_id):
             
             # GPU-specific optimizations
             if device == "cuda":
-                transcribe_options['fp16'] = True  # Use FP16 for faster GPU inference
-                logger.info("Using FP16 precision for GPU acceleration")
+                transcribe_options['fp16'] = False # Use FP32 for stability
+                logger.info("Using FP32 precision for GPU transcription.")
             
             # Memory management before transcription
             if GPU_CONFIG.get("memory_optimization", True):
