@@ -18,6 +18,8 @@ import uuid
 import subprocess
 import asyncio
 import re
+import sys
+import shlex
 from datetime import timedelta
 from werkzeug.utils import secure_filename
 import logging
@@ -1116,54 +1118,73 @@ def combine_video_audio_subtitles(video_path, audio_path, srt_path, output_path,
             
             # Step 3: Add subtitles using FIXED method
             logger.info("Step 2: Adding subtitles using ASS conversion...")
-            
-            # FIXED: Use relative path for subtitles to avoid Windows path issues
-            # Copy SRT to working directory với relative path
-            working_srt = 'temp_subtitles.srt'
-            working_ass = 'temp_subtitles.ass'
-            
-            # Copy SRT to working directory
+            # Validate subtitle file before copying
+            abs_sub_path = os.path.abspath(srt_path)
+            logger.info(f"[CHECK] Subtitle absolute path: {abs_sub_path}")
+            if not os.path.exists(srt_path):
+                logger.error(f"[ERROR] Subtitle file does not exist: {abs_sub_path}")
+                return False
+            if os.path.getsize(srt_path) == 0:
+                logger.error(f"[ERROR] Subtitle file is empty: {abs_sub_path}")
+                return False
+            try:
+                with open(srt_path, 'r', encoding='utf-8') as f:
+                    lines = f.readlines()
+                    logger.info(f"[CHECK] First 5 lines of subtitle:\n{''.join(lines[:5])}")
+            except Exception as e:
+                logger.error(f"[ERROR] Cannot read subtitle file: {e}")
+                return False
+            # Always use absolute path for subtitles to avoid Windows path issues
             import shutil
+            working_srt = os.path.abspath('temp_subtitles.srt')
+            working_ass = os.path.abspath('temp_subtitles.ass')
             shutil.copy2(srt_path, working_srt)
-            
+
             # Convert SRT to ASS trong working directory
             srt_to_ass_cmd = ['ffmpeg', '-i', working_srt, working_ass, '-y']
             ass_result = subprocess.run(srt_to_ass_cmd, capture_output=True, text=True)
-            
+
+            # Extra validation/logging for temp files
+            logger.info(f"[CHECK] Working SRT absolute path: {working_srt}, exists: {os.path.exists(working_srt)}, size: {os.path.getsize(working_srt) if os.path.exists(working_srt) else 0}")
+            logger.info(f"[CHECK] Working ASS absolute path: {working_ass}, exists: {os.path.exists(working_ass)}, size: {os.path.getsize(working_ass) if os.path.exists(working_ass) else 0}")
+
             subtitle_success = False
-            
+
+            def escape_ffmpeg_path(path):
+                # Convert to ffmpeg-safe path for Windows
+                p = path.replace('\\', '/')
+                if ':' in p:
+                    p = p.replace(':', '\\:')
+                return p
+
             if ass_result.returncode == 0 and os.path.exists(working_ass):
-                # Try ASS filter với relative path
+                ass_ffmpeg_path = working_ass
+                # Try ASS filter with escaped path
                 subtitle_cmd = [
-                    'ffmpeg', '-i', temp_video_audio,
-                    '-vf', f'ass={working_ass}',
-                    '-c:a', 'copy',
-                    output_path, '-y'
+                    'ffmpeg', '-i', temp_video_audio, '-vf', f'ass={ass_ffmpeg_path}',
+                    '-c:v', 'copy', '-c:a', 'copy', output_path, '-y'
                 ]
+                logger.info(f"[FFMPEG] Using ASS subtitles: {ass_ffmpeg_path}")
                 result = subprocess.run(subtitle_cmd, capture_output=True, text=True, timeout=300)
-                subtitle_success = result.returncode == 0
-                
-                if subtitle_success:
-                    logger.info("Skipping model.half() conversion to maintain FP32 precision for stability.")
+                if result.returncode == 0:
+                    logger.info("✅ Video with ASS subtitles created")
+                    success = True
                 else:
-                    logger.warning(f"ASS filter failed: {result.stderr}")
-            
-            # FALLBACK: Try direct SRT với relative path
-            if not subtitle_success and os.path.exists(working_srt):
-                logger.info("🔄 Fallback: Trying direct SRT filter...")
+                    logger.error(f"ASS subtitle filter failed: {result.stderr}")
+            else:
+                srt_ffmpeg_path = escape_ffmpeg_path(working_srt)
+                # Fallback: Try SRT filter with escaped path
                 subtitle_cmd = [
-                    'ffmpeg', '-i', temp_video_audio,
-                    '-vf', f'subtitles={working_srt}',
-                    '-c:a', 'copy',
-                    output_path, '-y'
+                    'ffmpeg', '-i', temp_video_audio, '-vf', f'subtitles={srt_ffmpeg_path}',
+                    '-c:v', 'copy', '-c:a', 'copy', output_path, '-y'
                 ]
+                logger.info(f"[FFMPEG] Using SRT subtitles: {srt_ffmpeg_path}")
                 result = subprocess.run(subtitle_cmd, capture_output=True, text=True, timeout=300)
-                subtitle_success = result.returncode == 0
-                
-                if subtitle_success:
-                    logger.info("✅ Subtitles added using SRT format (relative path)")
+                if result.returncode == 0:
+                    logger.info("✅ Video with SRT subtitles created")
+                    success = True
                 else:
-                    logger.warning(f"SRT filter failed: {result.stderr}")
+                    logger.error(f"SRT subtitle filter failed: {result.stderr}")
             
             # Final fallback: Video without subtitles
             if not subtitle_success:
@@ -1383,22 +1404,168 @@ def combine_video_audio_subtitles_with_overlay(video_path, audio_path, srt_path,
         
         # Add subtitle filter
         if srt_path and os.path.exists(srt_path):
+            # Validate subtitle file before copying
+            abs_sub_path = os.path.abspath(srt_path)
+            logger.info(f"[CHECK] Subtitle absolute path: {abs_sub_path}")
+            if not os.path.exists(srt_path):
+                logger.error(f"[ERROR] Subtitle file does not exist: {abs_sub_path}")
+                return False
+            if os.path.getsize(srt_path) == 0:
+                logger.error(f"[ERROR] Subtitle file is empty: {abs_sub_path}")
+                return False
+            try:
+                with open(srt_path, 'r', encoding='utf-8') as f:
+                    lines = f.readlines()
+                    logger.info(f"[CHECK] First 5 lines of subtitle:\n{''.join(lines[:5])}")
+            except Exception as e:
+                logger.error(f"[ERROR] Cannot read subtitle file: {e}")
+                return False
             # Use relative path approach for subtitles
-            working_srt = 'temp_subtitles.srt'
             import shutil
+            working_srt = os.path.abspath('temp_subtitles.srt')
+            
+            # Log thông tin chi tiết về file temp_subtitles.srt
+            logger.info(f"[SRT_TRACKING] Tạo file temp_subtitles.srt tại: {working_srt}")
+            logger.info(f"[SRT_TRACKING] Đường dẫn gốc SRT: {srt_path}")
+            
+            # Kiểm tra và log thông tin file gốc
+            if os.path.exists(srt_path):
+                logger.info(f"[SRT_TRACKING] File gốc tồn tại: {srt_path}")
+                logger.info(f"[SRT_TRACKING] Kích thước file gốc: {os.path.getsize(srt_path)} bytes")
+            else:
+                logger.warning(f"[SRT_TRACKING] WARNING: File gốc không tồn tại: {srt_path}")
+            
+            # Sao chép file
             shutil.copy2(srt_path, working_srt)
             
+            # Kiểm tra và log thông tin file tạm
+            if os.path.exists(working_srt):
+                logger.info(f"[SRT_TRACKING] File tạm đã được tạo: {working_srt}")
+                logger.info(f"[SRT_TRACKING] Kích thước file tạm: {os.path.getsize(working_srt)} bytes")
+            else:
+                logger.error(f"[SRT_TRACKING] ERROR: Không thể tạo file tạm: {working_srt}")
+                return False
+
             # Try ASS conversion first
-            working_ass = 'temp_subtitles.ass'
+            working_ass = os.path.abspath('temp_subtitles.ass')
             ass_cmd = ['ffmpeg', '-i', working_srt, working_ass, '-y']
             ass_result = subprocess.run(ass_cmd, capture_output=True)
-            
-            if ass_result.returncode == 0 and os.path.exists(working_ass):
-                filters.append(f'ass={working_ass}')
-                logger.info("📄 Using ASS subtitles")
+
+            # Log kết quả chuyển đổi ASS
+            if ass_result.returncode == 0:
+                logger.info(f"[SRT_TRACKING] Chuyển đổi SRT -> ASS thành công")
+                logger.info(f"[SRT_TRACKING] File ASS được tạo: {working_ass}")
+                logger.info(f"[SRT_TRACKING] Kích thước file ASS: {os.path.getsize(working_ass)} bytes")
+                subtitle_path = working_ass
             else:
-                filters.append(f'subtitles={working_srt}')
-                logger.info("📄 Using SRT subtitles")
+                logger.warning(f"[SRT_TRACKING] WARNING: Chuyển đổi SRT -> ASS thất bại, sử dụng SRT trực tiếp")
+                logger.warning(f"[SRT_TRACKING] Lỗi: {ass_result.stderr.decode('utf-8')}")
+                subtitle_path = working_srt
+
+            # Extra validation/logging for temp files
+            logger.info(f"[SRT_TRACKING] Kiểm tra cuối cùng:")
+            logger.info(f"[SRT_TRACKING] File SRT tạm: {working_srt}, tồn tại: {os.path.exists(working_srt)}, kích thước: {os.path.getsize(working_srt) if os.path.exists(working_srt) else 0}")
+            logger.info(f"[SRT_TRACKING] File ASS: {working_ass}, tồn tại: {os.path.exists(working_ass)}, kích thước: {os.path.getsize(working_ass) if os.path.exists(working_ass) else 0}")
+            logger.info(f"[SRT_TRACKING] Sử dụng file phụ đề: {subtitle_path}")
+
+            # Fix FFmpeg path for Windows
+            def fix_ffmpeg_path(path):
+                # Convert to absolute path
+                abs_path = os.path.abspath(path)
+                # Replace backslashes with forward slashes
+                fixed_path = abs_path.replace('\\', '/')
+                # Add file:/// prefix for Windows paths
+                if sys.platform == 'win32':
+                    fixed_path = f'file:///{fixed_path}'
+                return fixed_path
+
+            # Fix FFmpeg path for Windows
+            def fix_ffmpeg_path(path):
+                # Convert to absolute path
+                abs_path = os.path.abspath(path)
+                # Replace backslashes with forward slashes
+                fixed_path = abs_path.replace('\\', '/')
+                # Add file:/// prefix for Windows paths
+                if sys.platform == 'win32':
+                    fixed_path = f'file:///{fixed_path}'
+                return fixed_path
+
+            # Create FFmpeg command with proper filter_complex
+            def create_ffmpeg_command(video_path, audio_path, subtitle_path, output_path, overlay_settings, audio_settings):
+                try:
+                    # Fix paths
+                    video_path = fix_ffmpeg_path(video_path)
+                    audio_path = fix_ffmpeg_path(audio_path)
+                    subtitle_path = fix_ffmpeg_path(subtitle_path)
+                    output_path = fix_ffmpeg_path(output_path)
+
+                    # Validate paths
+                    if not all([os.path.exists(p) for p in [video_path, audio_path, subtitle_path]]):
+                        raise ValueError("One or more input files do not exist")
+
+                    # Create overlay filter
+                    overlay_filter = f"drawbox=x={overlay_settings['offset']}:y={video_height-overlay_settings['height']-overlay_settings['offset']}:w={video_width-overlay_settings['offset']*2}:h={overlay_settings['height']}:color={overlay_settings['bgColor']}@{overlay_settings['opacity']}:t=fill"
+
+                    # Create subtitle filter with proper escaping
+                    subtitle_filter = f"subtitles='{subtitle_path}'"
+
+                    # Create volume filters
+                    voice_volume = audio_settings['voice_volume'] / 100
+                    original_volume = audio_settings['original_volume'] / 100
+
+                    # Create filter_complex with proper escaping
+                    filter_complex = f"[0:v]{overlay_filter},{subtitle_filter}[v];" + \
+                                   f"[0:a]volume={original_volume}[orig];" + \
+                                   f"[1:a]volume={voice_volume}[voice];" + \
+                                   f"[orig][voice]amix=inputs=2:duration=first:normalize=0[a]"
+
+                    # Create FFmpeg command with proper escaping
+                    cmd = [
+                        'ffmpeg',
+                        '-i', shlex.quote(video_path),
+                        '-i', shlex.quote(audio_path),
+                        '-filter_complex', filter_complex,
+                        '-map', '[v]',
+                        '-map', '[a]',
+                        '-c:v', 'libx264',
+                        '-c:a', 'aac',
+                        '-y',
+                        shlex.quote(output_path)
+                    ]
+
+                    # Log command for debugging
+                    logger.info(f"FFmpeg command: {' '.join(cmd)}")
+                    return cmd
+
+                except Exception as e:
+                    logger.error(f"Error creating FFmpeg command: {e}")
+                    raise
+
+            # Use the new function to create FFmpeg command
+            ffmpeg_cmd = create_ffmpeg_command(
+                video_path=video_path,
+                audio_path=audio_path,
+                subtitle_path=subtitle_path,
+                output_path=output_path,
+                overlay_settings=overlay_settings,
+                audio_settings=audio_settings
+            )
+
+            # Convert to ffmpeg-safe path for Windows
+            def escape_ffmpeg_path(path):
+                p = path.replace('\\', '/')
+                if ':' in p:
+                    p = p.replace(':', '\\:')
+                return p
+
+            if ass_result.returncode == 0 and os.path.exists(working_ass):
+                ass_ffmpeg_path = escape_ffmpeg_path(working_ass)
+                filters.append(f'ass={ass_ffmpeg_path}')
+                logger.info(f"📄 Using ASS subtitles: {ass_ffmpeg_path}")
+            else:
+                srt_ffmpeg_path = escape_ffmpeg_path(working_srt)
+                filters.append(f'subtitles={srt_ffmpeg_path}')
+                logger.info(f"📄 Using SRT subtitles: {srt_ffmpeg_path}")
         
         # Build FFmpeg command
         cmd = ['ffmpeg', '-i', video_path]
@@ -1407,6 +1574,12 @@ def combine_video_audio_subtitles_with_overlay(video_path, audio_path, srt_path,
         if audio_path and os.path.exists(audio_path):
             cmd.extend(['-i', audio_path])
         
+        # If we have subtitle filters, join them into filter_complex
+        if filters:
+            filter_str = ','.join(filters)
+            logger.info(f"[FFMPEG] Using filter_complex: {filter_str}")
+            cmd.extend(['-vf', filter_str])
+
         # Handle audio and video processing
         if audio_path and os.path.exists(audio_path):
             # Check if original video has audio
